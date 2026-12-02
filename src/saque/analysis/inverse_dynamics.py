@@ -65,30 +65,6 @@ def _segment_from_anthropometry(length_m: float, body_mass_kg: float,
     return Segment(length_m, mass, com, inertia)
 
 
-def _rigid_segment_length_outliers(filtered: pd.DataFrame, segment_markers: list[tuple[str, str]],
-                                   threshold_mad: float, margin_samples: int) -> np.ndarray:
-    """Marca saltos extremos de longitud y una vecindad para proteger derivadas angulares."""
-    invalid = np.zeros(len(filtered), dtype=bool)
-    if threshold_mad <= 0 or margin_samples < 0:
-        raise ValueError("threshold_mad debe ser positivo y margin_samples no negativo")
-    for proximal, distal in segment_markers:
-        length = np.hypot(
-            filtered[f"x_{distal}"].to_numpy(float) - filtered[f"x_{proximal}"].to_numpy(float),
-            filtered[f"y_{distal}"].to_numpy(float) - filtered[f"y_{proximal}"].to_numpy(float),
-        )
-        median = float(np.nanmedian(length))
-        mad = float(np.nanmedian(np.abs(length - median)))
-        tolerance = threshold_mad * max(mad, abs(median) * 1e-6, 1e-9)
-        invalid |= ~np.isfinite(length) | (np.abs(length - median) > tolerance)
-
-    flagged = np.flatnonzero(invalid)
-    for offset in range(1, margin_samples + 1):
-        before, after = flagged - offset, flagged + offset
-        invalid[before[before >= 0]] = True
-        invalid[after[after < len(invalid)]] = True
-    return invalid
-
-
 def _vector(name, values, n):
     a = np.asarray(values, float)
     if a.ndim != 1 or len(a) != n or not np.isfinite(a).all():

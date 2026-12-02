@@ -23,13 +23,6 @@ class QCLog:
         return df
 
 
-def robust_z(x: np.ndarray) -> np.ndarray:
-    x = np.asarray(x, float)
-    med = np.nanmedian(x)
-    mad = np.nanmedian(np.abs(x - med)) + 1e-12
-    return 0.6745 * (x - med) / mad
-
-
 def markers_in(df: pd.DataFrame) -> list[str]:
     return sorted({c[2:] for c in df.columns if c.startswith("x_") and f"y_{c[2:]}" in df.columns})
 

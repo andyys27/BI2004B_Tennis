@@ -14,6 +14,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+from ..pipeline import load_per_serve  # noqa: E402
 
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 ORDINAL_BLUE = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96", "#0e3d7e"]
@@ -205,52 +206,52 @@ def make_figures(ctx) -> list[Path]:
     """Genera todas las figuras posibles a partir de las tablas y datos procesados."""
     from ..video.reader import frame_times, probe, read_frame
 
-    tables, fig_dir = ctx.paths.tables, ctx.paths.figures
     figs: list[Path] = []
-    serves = pd.read_csv(tables / "saques.csv")
+    serves = pd.read_csv(ctx.paths.table("saques"))
     kin = {v: pd.read_parquet(ctx.view_dir(v) / "kinematics.parquet") for v in ctx.cfg["views"]}
-    figs.append(plot_serve_detection(kin, serves, ctx.wrist, fig_dir / "deteccion_saques.png"))
-    figs.append(plot_marker_sources(pd.read_csv(tables / "fuente_marcadores.csv"),
-                                    fig_dir / "fuente_marcadores.png"))
+    figs.append(plot_serve_detection(kin, serves, ctx.wrist, ctx.paths.figure("deteccion_saques")))
+    figs.append(plot_marker_sources(pd.read_csv(ctx.paths.table("fuente_marcadores")),
+                                    ctx.paths.figure("fuente_marcadores")))
     units = {k: v.get("unit", "") for k, v in ctx.cfg["fatigue"]["variables"].items()}
-    if (tables / "curvas_normalizadas.csv").exists():
-        figs.append(plot_normalized_curves(pd.read_csv(tables / "curvas_normalizadas.csv"), units,
-                                           fig_dir / "curvas_por_saque.png"))
-    figs.append(plot_fatigue(pd.read_csv(tables / "fatiga_valores_por_saque.csv"),
-                             pd.read_csv(tables / "fatiga_tendencias.csv"),
-                             fig_dir / "fatiga_tendencias.png"))
+    if ctx.paths.table("curvas_normalizadas").exists():
+        figs.append(plot_normalized_curves(pd.read_csv(ctx.paths.table("curvas_normalizadas")), units,
+                                           ctx.paths.figure("curvas_por_saque")))
+    figs.append(plot_fatigue(pd.read_csv(ctx.paths.table("fatiga_valores_por_saque")),
+                             pd.read_csv(ctx.paths.table("fatiga_tendencias")),
+                             ctx.paths.figure("fatiga_tendencias")))
     # Cuerpo completo
     if "y_com" in next(iter(kin.values())):
-        figs.append(plot_com_grf(kin, serves, fig_dir / "com_fuerza_suelo.png"))
-    if (tables / "posturas.csv").exists():
-        post = pd.read_csv(tables / "posturas.csv")
+        figs.append(plot_com_grf(kin, serves, ctx.paths.figure("com_fuerza_suelo")))
+    if ctx.paths.table("posturas").exists():
+        post = pd.read_csv(ctx.paths.table("posturas"))
         for view in ctx.cfg["views"]:
             if (post["vista"] == view).any():
-                figs.append(plot_postures(post, view, fig_dir / f"posturas_{view}.png"))
-    if (tables / "rom.csv").exists():
-        figs.append(plot_rom(pd.read_csv(tables / "rom.csv"), fig_dir / "rango_movimiento.png"))
-    if "posterior" in kin and "theta_incl_linea_hombros" in kin["posterior"]:
-        figs.append(plot_frontal(kin["posterior"], serves, fig_dir / "plano_frontal_posterior.png"))
-    if (tables / "picos_dinamica.csv").exists():
-        figs.append(plot_id_peaks(pd.read_csv(tables / "picos_dinamica.csv"),
-                                  fig_dir / "dinamica_inversa_picos.png"))
-    if "lateral" in kin and "x_com" in kin["lateral"]:
-        figs.append(plot_trajectories(kin["lateral"], serves, ctx.wrist, fig_dir / "trayectorias.png"))
+                figs.append(plot_postures(post, view, ctx.paths.figure(f"posturas_{view}")))
+    if ctx.paths.table("rom").exists():
+        figs.append(plot_rom(pd.read_csv(ctx.paths.table("rom")), ctx.paths.figure("rango_movimiento")))
+    for v, k in kin.items():
+        if "theta_incl_linea_hombros" in k:
+            figs.append(plot_frontal(k, serves, v, ctx.paths.figure(f"plano_frontal_{v}")))
+    if ctx.paths.table("picos_dinamica").exists():
+        figs.append(plot_id_peaks(pd.read_csv(ctx.paths.table("picos_dinamica")),
+                                  ctx.paths.figure("dinamica_inversa_picos")))
+    sag = ctx.cfg["fatigue"]["view"]
+    if sag in kin and "x_com" in kin[sag]:
+        figs.append(plot_trajectories(kin[sag], serves, sag, ctx.wrist, ctx.paths.figure("trayectorias")))
     figs += _basic_figures(ctx, serves, kin)
 
     for view in ctx.cfg["views"]:
         vd = ctx.view_dir(view)
-        jac = {int(p.parent.name.split("_")[1]): pd.read_csv(p) for p in sorted(vd.glob("saque_*/jacobian.csv"))}
+        jac = load_per_serve(ctx, view, "jacobiano")
         if jac:
-            figs.append(plot_jacobian(jac, fig_dir / f"jacobiano_{view}.png"))
+            figs.append(plot_jacobian(jac, ctx.paths.figure(f"jacobiano_{view}")))
         for name, joints in (("tren_superior", {"shoulder": "hombro", "elbow": "codo"}),
                              ("tren_inferior", {"hip": "cadera", "knee": "rodilla", "ankle": "tobillo"})):
-            idd = {int(p.parent.name.split("_")[1]): pd.read_csv(p)
-                   for p in sorted(vd.glob(f"saque_*/dinamica_inversa_{name}.csv"))}
+            idd = load_per_serve(ctx, view, "dinamica_inversa", name)
             if idd:
                 figs.append(plot_inverse_dynamics(
                     idd, joints, f"Vista {view}: momentos netos, {name.replace('_', ' ')} (exploratorio)",
-                    fig_dir / f"dinamica_inversa_{name}_{view}.png"))
+                    ctx.paths.figure(f"dinamica_inversa_{name}_{view}")))
         video = ctx.paths.video(view, ctx.cfg)
         if not video.is_file():
             continue
@@ -263,11 +264,11 @@ def make_figures(ctx) -> list[Path]:
             if pd.notna(row["frame"]):
                 frames.append((int(s["saque"]), read_frame(info, int(row["frame"]), times), row))
         if frames:
-            figs.append(plot_impact_montage(frames, view, fig_dir / f"impactos_{view}.png"))
+            figs.append(plot_impact_montage(frames, view, ctx.paths.figure(f"impactos_{view}")))
         bcfg = ctx.cfg["body"]
-        if view == bcfg.get("lever_view") and (tables / "events.csv").exists():
+        if view == bcfg.get("lever_view") and ctx.paths.table("events").exists():
             from ..analysis.body import center_of_mass
-            ev = pd.read_csv(tables / "events.csv")
+            ev = pd.read_csv(ctx.paths.table("events"))
             ev = ev[(ev["vista"] == view) & (ev["evento"] == "max_flex_rodilla")]
             lf = []
             for _, e in ev.sort_values("saque").iterrows():
@@ -278,7 +279,7 @@ def make_figures(ctx) -> list[Path]:
                 lf.append((int(e["saque"]), read_frame(info, int(row["frame"]), times), row, x_com))
             if lf:
                 figs.append(plot_levers_montage(
-                    lf, bcfg["lever_joints"], fig_dir / f"palancas_{view}.png",
+                    lf, bcfg["lever_joints"], ctx.paths.figure(f"palancas_{view}"),
                     f"Vista {view}, máxima flexión de rodilla: línea del peso (roja) y brazos de "
                     "palanca (naranja)"))
     return figs
@@ -382,12 +383,12 @@ def plot_rom(rom: pd.DataFrame, path: Path) -> Path:
     return _save(fig, path)
 
 
-def plot_frontal(kin: pd.DataFrame, serves: pd.DataFrame, path: Path) -> Path:
-    """Vista posterior: inclinación de líneas de hombros/caderas y del tronco alrededor del impacto."""
+def plot_frontal(kin: pd.DataFrame, serves: pd.DataFrame, view: str, path: Path) -> Path:
+    """Plano frontal: inclinación de líneas de hombros/caderas y del tronco alrededor del impacto."""
     cols = ["theta_incl_linea_hombros", "theta_incl_linea_caderas", "theta_incl_tronco"]
     cols = [c for c in cols if c in kin]
     fig, axes = plt.subplots(1, len(cols), figsize=(4.2 * len(cols), 3.4), sharex=True, squeeze=False)
-    sv = serves[serves["vista"] == "posterior"]
+    sv = serves[serves["vista"] == view]
     colors = serve_colors(len(sv))
     for ax, col in zip(axes[0], cols):
         for c, (s, k, t) in zip(colors, _serve_windows(kin, sv)):
@@ -398,7 +399,7 @@ def plot_frontal(kin: pd.DataFrame, serves: pd.DataFrame, path: Path) -> Path:
         ax.set_xlabel("t − impacto (s)")
     axes[0, 0].set_ylabel("°  (0 = horizontal / vertical)")
     axes[0, 0].legend(ncol=5, fontsize=7)
-    fig.suptitle("Vista posterior (plano frontal); huecos = cuerpo de perfil a la cámara",
+    fig.suptitle(f"Vista {view} (plano frontal); huecos = cuerpo de perfil a la cámara",
                  x=0.02, ha="left", fontweight="bold")
     fig.tight_layout()
     return _save(fig, path)
@@ -432,9 +433,9 @@ def plot_id_peaks(picos: pd.DataFrame, path: Path) -> Path:
     return _save(fig, path)
 
 
-def plot_trajectories(kin: pd.DataFrame, serves: pd.DataFrame, wrist: str, path: Path) -> Path:
-    """Trayectoria 2D de la muñeca de golpeo y del CoM (vista lateral), inicio→fin."""
-    sv = serves[serves["vista"] == "lateral"]
+def plot_trajectories(kin: pd.DataFrame, serves: pd.DataFrame, view: str, wrist: str, path: Path) -> Path:
+    """Trayectoria 2D de la muñeca de golpeo y del CoM (plano sagital), inicio→fin."""
+    sv = serves[serves["vista"] == view]
     fig, ax = plt.subplots(figsize=(6.5, 6))
     colors = serve_colors(len(sv))
     for c, (s, k, _) in zip(colors, _serve_windows(kin, sv)):
@@ -446,7 +447,7 @@ def plot_trajectories(kin: pd.DataFrame, serves: pd.DataFrame, wrist: str, path:
     ax.set_xlabel("x relativo al CoM inicial (m)")
     ax.set_ylabel("altura sobre el suelo (m)")
     ax.legend(fontsize=7, ncol=2)
-    ax.set_title("Vista lateral: trayectorias de la muñeca y del CoM", loc="left")
+    ax.set_title(f"Vista {view}: trayectorias de la muñeca y del CoM", loc="left")
     fig.tight_layout()
     return _save(fig, path)
 
@@ -539,7 +540,7 @@ def plot_kinematic_sequence(kin_by_serve: dict[int, pd.DataFrame], impacts: dict
         ax.set_ylabel(f"S{s}\n|·| / pico")
     axes[0, 0].legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=len(labels))
     axes[-1, 0].set_xlabel("ms respecto al impacto (línea discontinua)")
-    fig.suptitle("Secuencia cinemática próximo-distal (vista lateral)", x=0.02, ha="left",
+    fig.suptitle("Secuencia cinemática próximo-distal (plano sagital)", x=0.02, ha="left",
                  fontweight="bold", y=1.04)
     fig.tight_layout()
     return _save(fig, path)
@@ -574,7 +575,7 @@ def plot_joint_kinematics(curves: pd.DataFrame, bands: pd.DataFrame, path: Path)
     for ax in axes[-1]:
         ax.set_xlabel("% inicio → impacto")
     axes[0, 0].legend(ncol=3, fontsize=7, loc="best")
-    fig.suptitle("Cinemática angular por articulación (vista lateral; banda = media ± DE de 5 saques)",
+    fig.suptitle("Cinemática angular por articulación (plano sagital; banda = media ± DE de 5 saques)",
                  x=0.02, ha="left", fontweight="bold")
     fig.tight_layout()
     return _save(fig, path)
@@ -662,7 +663,7 @@ def plot_jacobian_validation(jac_by_serve: dict[int, pd.DataFrame], metrics: pd.
         txt = (f"r mediana = {metrics['corr_speed'].median():.2f}\n"
                f"RMSE/pico mediano = {100 * metrics['rmse_rel_pico'].median():.0f} %")
         ax.text(0.03, 0.97, txt, transform=ax.transAxes, va="top", fontsize=8, color=TEXT)
-    ax.set_title("Validación del Jacobiano (vista lateral)", loc="left")
+    ax.set_title("Validación del Jacobiano (plano sagital)", loc="left")
     ax.legend(loc="lower right", fontsize=7, ncol=2)
     fig.tight_layout()
     return _save(fig, path)
@@ -670,7 +671,7 @@ def plot_jacobian_validation(jac_by_serve: dict[int, pd.DataFrame], metrics: pd.
 
 def plot_residuals(resid: pd.DataFrame, filters: pd.DataFrame, path: Path,
                    markers: list[str] | None = None) -> Path:
-    """Análisis de residuos de Winter: R(fc) de los marcadores de la vista lateral y fc elegidas."""
+    """Análisis de residuos de Winter: R(fc) de los marcadores por vista y fc elegidas."""
     views = list(filters["vista"].unique())
     fig, axes = plt.subplots(1, 1 + len(views), figsize=(4.5 * (1 + len(views)), 3.6), squeeze=False)
     ax = axes[0, 0]
@@ -719,43 +720,180 @@ def plot_qc_summary(qc: pd.DataFrame, n_frames: dict[str, int], path: Path) -> P
 
 def _basic_figures(ctx, serves: pd.DataFrame, kin: dict[str, pd.DataFrame]) -> list[Path]:
     """Fases, secuencia, θ/ω/α, variabilidad, correlaciones, Jacobiano, filtrado y QC."""
-    t, fd = ctx.paths.tables, ctx.paths.figures
-    rd = lambda n: pd.read_csv(t / f"{n}.csv") if (t / f"{n}.csv").exists() else pd.DataFrame()  # noqa: E731
+    rd = lambda n: pd.read_csv(ctx.paths.table(n)) if ctx.paths.table(n).exists() else pd.DataFrame()  # noqa: E731
     figs = []
     phases = rd("phases")
     if not phases.empty:
-        figs.append(plot_phases(phases, fd / "fases.png"))
+        figs.append(plot_phases(phases, ctx.paths.figure("fases")))
     view = ctx.cfg["fatigue"]["view"]
     ev, peaks = rd("events"), rd("peaks")
     seq = ctx.cfg["events"].get("sequence") or {}
-    vd = ctx.view_dir(view)
-    ks = {int(p.parent.name.split("_")[1]): pd.read_csv(p) for p in sorted(vd.glob("saque_*/kinematics.csv"))}
+    ctx.view_dir(view)
+    ks = load_per_serve(ctx, view, "cinematica")
     if ks and seq and not ev.empty and not peaks.empty:
         e = ev[ev["vista"] == view]
         imp = e[e["evento"] == "impacto"].set_index("saque")["t"].to_dict()
         ini = e[e["evento"] == "inicio"].set_index("saque")["t"].to_dict()
         ks = {s: k for s, k in ks.items() if s in imp and s in ini}
         figs.append(plot_kinematic_sequence(ks, imp, ini, seq, peaks[peaks["vista"] == view],
-                                            fd / "secuencia_cinematica.png"))
-    jc, jb, jr = rd("curvas_articulares"), rd("variabilidad_banda_articular"), rd("variabilidad_rmsd_articular")
+                                            ctx.paths.figure("secuencia_cinematica")))
+    jc, jb, jr = rd("curvas_articulares"), rd("variabilidad_banda"), rd("variabilidad_rmsd")
     if not jc.empty:
-        figs.append(plot_joint_kinematics(jc, jb, fd / "cinematica_articular.png"))
-        figs.append(plot_variability(jb, jr, fd / "variabilidad_saques.png"))
+        figs.append(plot_joint_kinematics(jc, jb, ctx.paths.figure("cinematica_articular")))
+        figs.append(plot_variability(jb, jr, ctx.paths.figure("variabilidad_saques")))
+    refs = ctx.cfg.get("referencias") or {}
+    if not jc.empty:
+        figs.append(plot_flexion_curves(jc, refs, view, ctx.paths.figure("flexion_rodilla_codo")))
+    post = rd("posturas")
+    rows = reference_rows(post, view, refs) if not post.empty else []
+    if rows:
+        figs.append(plot_literature_comparison(rows, refs.get("fuente", "literatura"),
+                                               ctx.paths.figure("comparacion_literatura")))
+    seqt, fat = rd("sequence"), rd("fatiga_valores_por_saque")
+    if not seqt.empty and not fat.empty:
+        w = fat[fat["variable"] == "rapidez_pico_muneca"].set_index("saque")["valor"]
+        figs.append(plot_sequence_summary(seqt[seqt["vista"] == view], w,
+                                          ctx.paths.figure("secuencia_resumen")))
     corr = rd("correlaciones")
     if not corr.empty:
-        figs.append(plot_correlations(corr, fd / "correlaciones.png"))
-    jac = {int(p.parent.name.split("_")[1]): pd.read_csv(p) for p in sorted(vd.glob("saque_*/jacobian.csv"))}
+        figs.append(plot_correlations(corr, ctx.paths.figure("correlaciones")))
+    jac = load_per_serve(ctx, view, "jacobiano")
     jm = rd("jacobian_metrics")
     if jac:
         figs.append(plot_jacobian_validation(jac, jm[jm["vista"] == view] if len(jm) else jm,
-                                             fd / "jacobiano_validacion.png"))
+                                             ctx.paths.figure("jacobiano_validacion")))
+    if len(jm):
+        figs.append(plot_jacobian_error(jm[jm["vista"] == view], refs.get("error_jacobiano_meta_pct"),
+                                        view, ctx.paths.figure("jacobiano_error")))
     resid, filt = rd("residuos_winter"), rd("filtros")
     if not resid.empty and not filt.empty:
         v0 = filt["vista"].iloc[0]
-        figs.append(plot_residuals(resid, filt, fd / "filtrado_residuos.png",
+        figs.append(plot_residuals(resid, filt, ctx.paths.figure("filtrado_residuos"),
                                    ctx.cfg["views"][v0].get("stickers")))
     qc = rd("qc_resumen")
     if not qc.empty:
-        figs.append(plot_qc_summary(qc, {v: len(k) for v, k in kin.items()}, fd / "qc_resumen.png"))
+        figs.append(plot_qc_summary(qc, {v: len(k) for v, k in kin.items()}, ctx.paths.figure("qc_resumen")))
     return figs
 
+
+
+# ---------------------------------------------------------------- comparación con referencias
+REF_COLOR = "#f47230"
+
+
+def plot_flexion_curves(curves: pd.DataFrame, refs: dict, view: str, path: Path) -> Path:
+    """Flexión (180° − θ interior) de rodilla y codo, inicio → impacto, con la referencia de la
+    literatura: rodilla en su máxima flexión (trofeo) y codo en el impacto (100 %)."""
+    panels = [("theta_rodilla", "Rodilla", refs.get("flexion_rodilla_trofeo_deg"), "trofeo"),
+              ("theta_codo", "Codo del brazo de golpeo", refs.get("flexion_codo_impacto_deg"), "impacto")]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+    for ax, (var, title, ref, where) in zip(axes, panels):
+        d = curves[curves["variable"] == var].pivot(index="percent", columns="trial", values="value")
+        if d.empty:
+            ax.set_visible(False)
+            continue
+        d = 180.0 - d
+        for c, col in zip(serve_colors(d.shape[1]), d):
+            ax.plot(d.index, d[col], color=c, lw=0.9, alpha=0.8, label=col.replace("saque_", "S"))
+        m, s = d.mean(axis=1), d.std(axis=1)
+        ax.fill_between(d.index, m - s, m + s, color=TEXT2, alpha=0.15, lw=0)
+        ax.plot(d.index, m, color=TEXT, lw=2.2, label="media ± DE")
+        if ref:
+            x = float(m.idxmax()) if where == "trofeo" else 100.0
+            ax.errorbar([x], [ref[0]], yerr=[ref[1]], fmt="s", color=REF_COLOR, capsize=4, ms=6,
+                        label=f"literatura ({where}) {ref[0]} ± {ref[1]}°")
+        ax.set_title(f"{title}: flexión (vista {view})", loc="left")
+        ax.set_xlabel("% del gesto (inicio → impacto)")
+        ax.set_ylabel("flexión (°)")
+        ax.legend(fontsize=7, ncol=2, loc="upper left")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_literature_comparison(rows: list[dict], source: str, path: Path) -> Path:
+    """Valor de la jugadora (media ± DE de los saques) frente a la referencia (media ± DE)."""
+    fig, ax = plt.subplots(figsize=(8, 1.2 + 1.1 * len(rows)))
+    for i, r in enumerate(rows):
+        y = len(rows) - 1 - i
+        ax.add_patch(plt.Rectangle((r["ref"] - r["ref_de"], y - 0.2), 2 * r["ref_de"], 0.4,
+                                   color=REF_COLOR, alpha=0.18, lw=0))
+        ax.plot([r["ref"]] * 2, [y - 0.2, y + 0.2], color=REF_COLOR, lw=2.5)
+        ax.errorbar([r["media"]], [y], xerr=[r["de"]], fmt="o", color=SERIES[0], ms=7, capsize=4)
+        z = (r["media"] - r["ref"]) / r["ref_de"]
+        ax.text(r["media"], y - 0.38, f"{r['media']:.1f} ± {r['de']:.1f}° (n={r['n']})",
+                ha="center", va="top", color=SERIES[0], fontsize=8, fontweight="bold")
+        ax.text(r["ref"], y + 0.28, f"ref. {r['ref']} ± {r['ref_de']}°", ha="center", color=REF_COLOR,
+                fontsize=8)
+        ax.text(1.01, y, f"Δ {r['media'] - r['ref']:+.1f}°\n({z:+.2f} DE)", transform=ax.get_yaxis_transform(),
+                va="center", fontsize=8)
+    ax.set_yticks(range(len(rows))[::-1], [r["nombre"] for r in rows])
+    ax.set_ylim(-0.8, len(rows) - 0.4)
+    ax.set_xlabel("ángulo (°)")
+    ax.grid(axis="y", visible=False)
+    ax.set_title(f"Comparación con la literatura ({source})", loc="left")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_jacobian_error(metrics: pd.DataFrame, target: list | None, view: str, path: Path) -> Path:
+    """Error relativo (RMSE/pico) de v = J(θ)·ω por saque frente a la meta del proyecto."""
+    m = metrics.sort_values("saque")
+    e = 100 * m["rmse_rel_pico"].to_numpy(float)
+    fig, ax = plt.subplots(figsize=(6.5, 3.6))
+    if target:
+        ax.axhspan(target[0], target[1], color=REF_COLOR, alpha=0.12, lw=0)
+        ax.axhline(target[0], color=REF_COLOR, ls="--", lw=1, label=f"meta < {target[0]}–{target[1]} %")
+    labels = [f"S{s}" for s in m["saque"]]
+    bars = ax.bar(labels, e, color=serve_colors(len(e)), width=0.55)
+    for b, v, r in zip(bars, e, m["corr_speed"]):
+        ax.text(b.get_x() + b.get_width() / 2, v + 0.3, f"{v:.1f} %\nr={r:.2f}", ha="center", fontsize=7.5)
+    ax.axhline(np.nanmean(e), color=TEXT, lw=1, label=f"media {np.nanmean(e):.1f} ± {np.nanstd(e, ddof=1):.1f} %")
+    ax.set_ylim(0, max(np.nanmax(e), target[1] if target else 0) * 1.25)
+    ax.set_ylabel("RMSE / pico (%)")
+    ax.set_title(f"Error del modelo v = J(θ)·ω vs. rapidez medida (vista {view})", loc="left")
+    ax.legend(fontsize=7.5, loc="upper right")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_sequence_summary(seq: pd.DataFrame, wrist: pd.Series, path: Path) -> Path:
+    """τ de Kendall del orden próximo-distal y rapidez pico de muñeca por saque. Resaltados: saques
+    sin ninguna pareja de segmentos invertida (solo empates)."""
+    seq = seq.sort_values("saque")
+    ok = (seq["n_invertidos"] == 0).to_numpy()
+    cols = [SERIES[0] if o else "#b5b5b5" for o in ok]
+    labels = [f"S{s}" for s in seq["saque"]]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.6))
+    a1.bar(labels, seq["tau_kendall"], color=cols, width=0.55)
+    a1.axhline(1, color=REF_COLOR, ls="--", lw=1)
+    a1.text(-0.4, 1.03, "orden ideal muslo → tronco → brazo → codo → muñeca (τ = 1)", color=REF_COLOR, fontsize=7.5)
+    for i, t in enumerate(seq["tau_kendall"]):
+        a1.text(i, t + (0.03 if t >= 0 else -0.1), f"{t:.2f}", ha="center", fontsize=8)
+    a1.set_ylim(min(-0.3, seq["tau_kendall"].min() - 0.15), 1.2)
+    a1.set_title("Secuencia próximo-distal (τ de Kendall)", loc="left")
+    w = wrist.reindex(seq["saque"]).to_numpy(float)
+    a2.bar(labels, w, color=cols, width=0.55)
+    a2.axhline(np.nanmean(w), color=TEXT, lw=1)
+    for i, v in enumerate(w):
+        a2.text(i, v + 0.15, f"{v:.1f}", ha="center", fontsize=8)
+    a2.set_title("Rapidez pico de la muñeca (m/s)", loc="left")
+    fig.suptitle(f"Azul: sin parejas invertidas ({int(ok.sum())} de {len(ok)} saques)", x=0.01,
+                 ha="left", fontsize=9, color=TEXT2)
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def reference_rows(post: pd.DataFrame, view: str, refs: dict) -> list[dict]:
+    """Filas para la comparación con la literatura a partir de posturas.csv (θ interior -> flexión)."""
+    spec = [("Flexión máx. de rodilla\n(trofeo)", "max_flex_rodilla", "theta_interior_rodilla",
+             "flexion_rodilla_trofeo_deg"),
+            ("Flexión de codo\n(impacto)", "impacto", "theta_interior_codo", "flexion_codo_impacto_deg")]
+    rows = []
+    for name, ev, var, key in spec:
+        ref = refs.get(key)
+        d = post[(post["vista"] == view) & (post["evento"] == ev) & (post["variable"] == var)]["valor"]
+        d = 180.0 - d.dropna()
+        if ref and len(d):
+            rows.append(dict(nombre=name, media=float(d.mean()), de=float(d.std()), n=int(len(d)),
+                             ref=float(ref[0]), ref_de=float(ref[1])))
+    return rows

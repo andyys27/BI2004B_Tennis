@@ -1,5 +1,4 @@
 import numpy as np
-import pandas as pd
 import pytest
 
 from saque.video.ball import BallParams, track_falling_ball

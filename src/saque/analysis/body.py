@@ -21,7 +21,6 @@ import pandas as pd
 
 from ..processing.filtering import butter_lp_gaps, derivative
 from ..processing.kinematics import trim_edges, unwrap_nan
-from .levers import horizontal_offset_to_vertical_line
 
 G = 9.81
 
@@ -39,6 +38,11 @@ DEFAULT_SEGMENTS = {
 }
 FOOT = ("talon_izq", "talon_der", "punta_izq", "punta_der")
 
+
+
+def _offset_to_vertical(joint, x_line) -> np.ndarray:
+    """Brazo de palanca de una fuerza vertical con línea de acción en x = x_line (m, firmado)."""
+    return np.asarray(x_line, float) - np.atleast_2d(np.asarray(joint, float))[:, 0]
 
 def _point(m: pd.DataFrame, name: str) -> np.ndarray:
     if name.startswith("medio_"):
@@ -172,7 +176,7 @@ def derived_angles(kin: pd.DataFrame, markers: pd.DataFrame | None = None,
     - theta_incl_tronco: tronco respecto a la vertical (0 = erguido), envuelto a ±π.
     - theta_incl_linea_*: línea de hombros/caderas respecto a la horizontal, continua (periodo π).
     - theta_sep_hombros_caderas: diferencia entre ambas líneas (aprox. 2D de la separación
-      hombros-caderas; en la vista posterior refleja inclinación lateral más que rotación).
+      hombros-caderas; en la vista lateral (plano frontal) refleja inclinación lateral más que rotación).
 
     Si se pasan `markers`, la inclinación de una línea se anula cuando su longitud proyectada es
     menor que `min_line_frac` de su p95: con el cuerpo de perfil a la cámara la línea se ve casi
@@ -251,7 +255,7 @@ def body_weight_levers(markers: pd.DataFrame, ck: pd.DataFrame, t: float, joints
         if f"x_{j}" not in markers:
             continue
         p = markers[[f"x_{j}", f"y_{j}"]].iloc[i].to_numpy(float)
-        arm = float(horizontal_offset_to_vertical_line(p, x_com)[0])
+        arm = float(_offset_to_vertical(p, x_com)[0])
         rows.append(dict(articulacion=j, t=t, brazo_palanca_m=arm,
                          momento_peso_Nm=body_mass_kg * G * arm))
     return pd.DataFrame(rows)

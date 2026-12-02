@@ -5,7 +5,7 @@ Etapas (cada una lee lo que dejó la anterior en disco, así que se pueden repet
   kinematics marcadores calibrados, QC, filtrado y θ/ω/α del registro completo por vista
   serves    detección de los saques, ventanas y sincronización entre vistas
   analysis  eventos, secuencia, Jacobiano y dinámica inversa por saque; fatiga y variabilidad
-  report    figuras y reporte Markdown
+  report    figuras, reporte Markdown y resultados.json (para el frontend)
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from .analysis.inverse_dynamics import run_serve_inverse_dynamics
 from .analysis.jacobian import jacobian_from_kinematics
 from .analysis.serves import (detect_impacts, estimate_lag, manual_impacts, serve_windows,
                               shift_impacts, view_offset)
-from .analysis.stats import (describe_series, intertrial_variability, joint_peaks, qc_summary,
+from .analysis.stats import (intertrial_variability, joint_peaks, qc_summary,
                              spearman_matrix)
 from .config import DEFAULT_CONFIG, Paths, load_config
 from .processing.filtering import butter_lp_gaps, longest_run, winter_cutoff
@@ -57,8 +57,8 @@ class Context:
         return d
 
     def table(self, df: pd.DataFrame, name: str) -> Path:
-        self.paths.tables.mkdir(parents=True, exist_ok=True)
-        p = self.paths.tables / f"{name}.csv"
+        p = self.paths.table(name)
+        p.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(p, index=False)
         return p
 
@@ -245,6 +245,20 @@ def stage_serves(ctx: Context) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- etapa: análisis por saque
+PER_SERVE = ("cinematica", "jacobiano", "dinamica_inversa", "potencia")
+
+
+def load_per_serve(ctx: Context, view: str, kind: str, parte: str | None = None) -> dict[int, pd.DataFrame]:
+    """Series por saque guardadas en data/processed/<vista>/saques_<kind>.parquet -> {saque: df}."""
+    path = ctx.view_dir(view) / f"saques_{kind}.parquet"
+    if not path.exists():
+        return {}
+    df = pd.read_parquet(path)
+    if parte is not None:
+        df = df[df["parte"] == parte].drop(columns="parte")
+    return {int(s): g.drop(columns="saque").reset_index(drop=True) for s, g in df.groupby("saque")}
+
+
 def _series(kin: pd.DataFrame, col: str):
     return (kin["time_s"].to_numpy(), kin[col].to_numpy()) if col in kin else None
 
@@ -384,7 +398,7 @@ def _normalized_curves(results: dict[int, dict], variables: dict) -> pd.DataFram
 
 def _add_contact_height(ctx: Context, body: pd.DataFrame, serves: pd.DataFrame) -> pd.DataFrame:
     """Altura del contacto (centro de la pelota al impacto) en m sobre el suelo, vista de referencia."""
-    cal_path = ctx.paths.tables / "calibracion.csv"
+    cal_path = ctx.paths.table("calibracion")
     if "y_contacto_px" not in serves or not cal_path.exists():
         return body
     cal = pd.read_csv(cal_path).set_index("vista")
@@ -399,19 +413,20 @@ def _add_contact_height(ctx: Context, body: pd.DataFrame, serves: pd.DataFrame) 
 
 
 def stage_analysis(ctx: Context) -> dict:
-    serves = pd.read_csv(ctx.paths.tables / "saques.csv")
+    serves = pd.read_csv(ctx.paths.table("saques"))
     acc: dict[str, list] = {k: [] for k in ("events", "phases", "peaks", "sequence",
-                                           "jacobian_metrics", "descriptives", "cuerpo",
+                                           "jacobian_metrics", "cuerpo",
                                            "posturas", "rom", "palancas", "picos_dinamica",
                                            "picos_articulares")}
     fat_view = ctx.cfg["fatigue"]["view"]
     fat_results = {}
     ref_view = ctx.cfg["serves"]["reference_view"]
-    sync_path = ctx.paths.tables / "sincronizacion.csv"
+    sync_path = ctx.paths.table("sincronizacion")
     lags = pd.read_csv(sync_path).set_index("vista")["lag_s"].to_dict() if sync_path.exists() else {}
     ref_events: dict[int, dict] = {}
     views = [ref_view] + [v for v in ctx.cfg["views"] if v != ref_view]   # la referencia primero
     for view in views:
+        per_serve: dict[str, list] = {k: [] for k in PER_SERVE}
         kin = load_kin(ctx, view)
         filt = pd.read_parquet(ctx.view_dir(view) / "markers_filtered.parquet")
         for _, w in serves[serves["vista"] == view].iterrows():
@@ -421,30 +436,22 @@ def stage_analysis(ctx: Context) -> dict:
                               float(lags.get(view, 0.0)))
             if view == ref_view:
                 ref_events[s] = r["ev"]
-            sd = ctx.view_dir(view) / f"saque_{s:02d}"
-            sd.mkdir(exist_ok=True)
-            r["kin"].to_csv(sd / "kinematics.csv", index=False)
+            per_serve["cinematica"].append(r["kin"].assign(saque=s))
             if "jacobian" in r:
-                r["jacobian"].to_csv(sd / "jacobian.csv", index=False)
+                per_serve["jacobiano"].append(r["jacobian"].assign(saque=s))
             for name, df in (r.get("inverse_dynamics") or {}).items():
-                df.to_csv(sd / f"dinamica_inversa_{name}.csv", index=False)
+                per_serve["dinamica_inversa"].append(df.assign(saque=s, parte=name))
             for name, df in (r.get("power") or {}).items():
-                df.to_csv(sd / f"potencia_{name}.csv", index=False)
+                per_serve["potencia"].append(df.assign(saque=s, parte=name))
             for key in acc:
                 if key in r:
                     acc[key].append(r[key])
-            for _, ph in r["phases"].iterrows():
-                for var, spec in ctx.cfg["fatigue"]["variables"].items():
-                    if spec["column"] in r["kin"]:
-                        try:
-                            row = describe_series(r["kin"]["time_s"], r["kin"][spec["column"]],
-                                                  variable=var, trial=f"saque_{s}", phase=ph["fase"],
-                                                  start_s=ph["t_ini"], end_s=ph["t_fin"])
-                            acc["descriptives"].append(pd.DataFrame([dict(vista=view, **row)]))
-                        except ValueError:
-                            pass
             if view == fat_view:
                 fat_results[s] = r
+        for kind, frames in per_serve.items():
+            if frames:
+                pd.concat(frames, ignore_index=True).to_parquet(
+                    ctx.view_dir(view) / f"saques_{kind}.parquet", index=False)
     if acc["cuerpo"]:
         acc["cuerpo"] = [_add_contact_height(ctx, pd.concat(acc["cuerpo"], ignore_index=True), serves)]
     for key, frames in acc.items():
@@ -469,14 +476,8 @@ def stage_analysis(ctx: Context) -> dict:
     ctx.table(trends, "fatiga_tendencias")
     ctx.table(index, "fatiga_indice")
     curves = _normalized_curves(fat_results, variables)
-    bands, rmsd = [], []
-    for var, g in curves.groupby("variable"):
-        band, att = intertrial_variability(g[["trial", "percent", "value"]])
-        bands.append(band.assign(variable=var)), rmsd.append(att.assign(variable=var))
-    if bands:
+    if not curves.empty:
         ctx.table(curves, "curvas_normalizadas")
-        ctx.table(pd.concat(bands), "variabilidad_banda")
-        ctx.table(pd.concat(rmsd), "variabilidad_rmsd")
     # θ/ω/α de cada articulación (más inclinación del tronco), normalizadas inicio -> impacto.
     jvars = {}
     for j in ctx.cfg["views"][fat_view].get("joints", {}):
@@ -492,12 +493,12 @@ def stage_analysis(ctx: Context) -> dict:
         for var, g in jcurves.groupby("variable"):
             band, att = intertrial_variability(g[["trial", "percent", "value"]])
             jb.append(band.assign(variable=var)), jr.append(att.assign(variable=var))
-        ctx.table(pd.concat(jb), "variabilidad_banda_articular")
-        ctx.table(pd.concat(jr), "variabilidad_rmsd_articular")
+        ctx.table(pd.concat(jb), "variabilidad_banda")
+        ctx.table(pd.concat(jr), "variabilidad_rmsd")
 
     # Asociaciones entre indicadores por saque (Spearman; descriptivo con n = 5).
     wide = values.pivot_table(index="saque", columns="variable", values="valor")
-    body_path = ctx.paths.tables / "cuerpo.csv"
+    body_path = ctx.paths.table("cuerpo")
     if body_path.exists():
         b = pd.read_csv(body_path)
         b = b[b["vista"] == fat_view].set_index("saque")
@@ -524,7 +525,7 @@ def run(config=DEFAULT_CONFIG, stages=STAGES, force_pose: bool = False, root=Non
     if "analysis" in stages:
         stage_analysis(ctx)
     # Advertencias persistentes: una corrida parcial conserva las de etapas que no se repitieron.
-    warn_path = ctx.paths.tables / "advertencias.csv"
+    warn_path = ctx.paths.table("advertencias")
     if "kinematics" not in stages and warn_path.exists():
         previous = pd.read_csv(warn_path)["advertencia"].dropna().tolist()
         ctx.warnings = list(dict.fromkeys(previous + ctx.warnings))
@@ -533,6 +534,8 @@ def run(config=DEFAULT_CONFIG, stages=STAGES, force_pose: bool = False, root=Non
     if "report" in stages:
         from .reporting.report import write_report
         from .reporting.viz import make_figures
+        from .reporting.export import write_results_json
         figs = make_figures(ctx)
         write_report(ctx, figs)
+        write_results_json(ctx, figs)
     return ctx

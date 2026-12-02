@@ -1,7 +1,7 @@
 """Suavizado y derivación sobre malla uniforme."""
 from __future__ import annotations
 import numpy as np
-from scipy.signal import butter, filtfilt, savgol_filter
+from scipy.signal import butter, filtfilt
 
 
 def butter_lp(x, fs: float, fc: float, order: int = 2) -> np.ndarray:
@@ -14,11 +14,6 @@ def butter_lp(x, fs: float, fc: float, order: int = 2) -> np.ndarray:
     b, a = butter(order, fc / (fs / 2), btype="low")
     padlen = min(3 * max(len(a), len(b)), len(x) - 1)
     return filtfilt(b, a, x, padlen=padlen)
-
-
-def savgol(x, fs: float, window: int = 15, poly: int = 3, deriv: int = 0) -> np.ndarray:
-    window += (window % 2 == 0)
-    return savgol_filter(np.asarray(x, float), window, poly, deriv=deriv, delta=1 / fs)
 
 
 def residual_analysis(x, fs: float, fcs) -> np.ndarray:
@@ -50,13 +45,6 @@ def winter_cutoff(x, fs: float, fc_range=(4, 20), n_fc: int = 33, tail_frac: flo
         elif below.size and below[0] == 0:
             out["fc"], out["metodo"] = float(fcs[0]), "winter_limite_inferior"
     return out
-
-
-def check_uniform(t, rtol: float = 1e-6) -> float:
-    dt = np.diff(np.asarray(t, float))
-    if not np.allclose(dt, dt[0], rtol=rtol, atol=1e-9):
-        raise ValueError("Malla temporal no uniforme: remuestrear antes de derivar (M4).")
-    return float(dt[0])
 
 
 def derivative(x, fs: float, order: int = 1) -> np.ndarray:

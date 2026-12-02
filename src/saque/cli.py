@@ -39,7 +39,7 @@ def _calibrate(cfg: dict, view: str, frame: int) -> Path:
     c = cfg["views"][view].get("calibration")
     if c:
         ax.plot(*zip(c["p_top"], c["p_bottom"]), "o-", color="red", ms=4, lw=1)
-    out = paths.figures / f"calibracion_{view}.png"
+    out = paths.figure(f"calibracion_{view}")
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
@@ -56,7 +56,7 @@ def _overlay(cfg: dict, a) -> Path:
     if not px_path.exists():
         raise SystemExit("Primero corre `saque run` (falta markers_px.parquet).")
     px = pd.read_parquet(px_path)
-    sv_path = paths.tables / "saques.csv"
+    sv_path = paths.table("saques")
     serves = pd.read_csv(sv_path) if sv_path.exists() else None
     if serves is not None:
         serves = serves[serves["vista"] == a.view]
