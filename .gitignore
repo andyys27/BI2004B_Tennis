@@ -8,7 +8,7 @@ build/
 # Videos (>100 MB, límite de GitHub) y modelos descargables
 data/raw/video/*.mp4
 models/
-# Intermedios regenerables (pesados). Los resultados de reports/ sí se versionan (los usa el frontend).
+# Todo lo regenerable con `uv run saque run` (intermedios, figuras, tablas, JSON, videos)
 data/interim
 data/processed
-reports/videos
+reports/
