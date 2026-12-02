@@ -57,9 +57,10 @@ DEFAULTS: dict = {
     "fatigue": {"variables": {}},
     "body": {"com_cutoff_hz": 6.0, "segments": None,
              "posture_events": ["inicio", "inicio_flexion_rodilla", "max_flex_rodilla", "impacto", "fin"],
-             "lever_view": "lateral", "lever_events": ["max_flex_rodilla", "impacto"],
+             "lever_view": "posterior", "lever_events": ["max_flex_rodilla", "impacto"],
              "lever_joints": ["tobillo_der", "rodilla_der", "cadera_der"]},
     "inverse_dynamics": {"anthropometry": {}},
+    "referencias": {},
     "paths": {
         "raw_video": "data/raw/video",
         "pose": "data/interim/pose",
@@ -83,6 +84,31 @@ def load_yaml(path) -> dict:
 
 def load_config(path=DEFAULT_CONFIG) -> dict:
     return _merge(DEFAULTS, load_yaml(path))
+
+
+# Carpeta temática de cada tabla y figura en reports/. Un nombre que termina en "_" es prefijo;
+# el resto es nombre exacto. Gana el primer tema que coincide; si ninguno, "otros".
+GROUPS: dict[str, tuple[str, ...]] = {
+    "calidad": ("calibracion", "calibracion_", "fuente_marcadores", "filtros", "residuos_winter",
+                "filtrado_residuos", "qc_", "advertencias"),
+    "saques": ("saques", "sincronizacion", "events", "phases", "fases", "deteccion_saques",
+               "impactos_"),
+    "cinematica": ("curvas_", "cinematica_articular", "picos_articulares", "posturas", "posturas_",
+                   "rom", "rango_movimiento", "plano_frontal_", "variabilidad_", "flexion_",
+                   "comparacion_literatura"),
+    "secuencia": ("sequence", "peaks", "secuencia_"),
+    "jacobiano": ("jacobian_metrics", "jacobiano_"),
+    "cinetica": ("cuerpo", "palancas", "palancas_", "picos_dinamica", "dinamica_inversa_",
+                 "com_fuerza_suelo", "trayectorias"),
+    "fatiga": ("fatiga_", "correlaciones"),
+}
+
+
+def group_of(name: str) -> str:
+    for group, keys in GROUPS.items():
+        if any(name.startswith(k) if k.endswith("_") else name == k for k in keys):
+            return group
+    return "otros"
 
 
 @dataclass(frozen=True)
@@ -111,6 +137,14 @@ class Paths:
     @property
     def figures(self) -> Path:
         return self.reports / "figures"
+
+    def table(self, name: str) -> Path:
+        """reports/tables/<tema>/<name>.csv (el tema sale de GROUPS)."""
+        return self.tables / group_of(name) / f"{name}.csv"
+
+    def figure(self, name: str) -> Path:
+        """reports/figures/<tema>/<name>.png (el tema sale de GROUPS)."""
+        return self.figures / group_of(name) / f"{name}.png"
 
     def video(self, view: str, cfg: dict) -> Path:
         return self.raw_video / cfg["views"][view]["video"]

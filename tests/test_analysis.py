@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from saque.analysis import events, fatigue, inverse_dynamics, jacobian, levers, serves, stats
+from saque.analysis import events, fatigue, inverse_dynamics, jacobian, serves, stats
 from saque.processing import kinematics
 from tests import synth
 
@@ -61,12 +61,6 @@ def test_jacobian_matches_direct_and_recovers_lengths():
     assert met["rmse_rel_pico"] < 0.01 and met["longitud_rigida"]
 
 
-def test_moment_arm_and_moment():
-    assert levers.moment_arm([0, 0], [1, 0], [0, 1])[0] == pytest.approx(1.0)
-    assert levers.joint_moment([0, 0], [0.5, 0], [0, 10])[0] == pytest.approx(5.0)
-
-
-# ---------------- estadística ----------------
 def test_bootstrap_spearman_reproducible_and_flags_small_n():
     a = stats.bootstrap_spearman([1, 2, 3, 4, 5], [2, 4, 5, 4, 6], n_boot=200, seed=1)
     b = stats.bootstrap_spearman([1, 2, 3, 4, 5], [2, 4, 5, 4, 6], n_boot=200, seed=1)

@@ -1,14 +1,14 @@
 .env
+.venv
 *.egg-info
 __pycache__
 .pytest_cache
+.ruff_cache
 build/
 # Videos (>100 MB, límite de GitHub) y modelos descargables
 data/raw/video/*.mp4
 models/
-# Salidas regenerables
+# Todo lo regenerable con `uv run saque run` (intermedios, figuras, tablas, JSON, videos)
 data/interim
 data/processed
-reports/figures
-reports/tables
-reports/videos
+reports/

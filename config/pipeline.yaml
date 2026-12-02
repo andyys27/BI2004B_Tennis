@@ -31,10 +31,15 @@ stickers:
   max_offset_mad: 4.0          # descarta detecciones cuyo desfase al landmark es atípico
 
 views:
-  lateral:
-    video: lateral.mp4
+  # Nombre = posición de la CÁMARA respecto a la cancha (Figura 4 del protocolo):
+  #   posterior = detrás de la línea de fondo, mirando a la red. La jugadora saca de perfil a la red,
+  #               así que esta cámara ve su PLANO SAGITAL (flexión de rodilla, codo, cadera...).
+  #   lateral   = a un costado, sobre la extensión de la línea de fondo. Ve la espalda de la
+  #               jugadora: PLANO FRONTAL (inclinación de hombros y caderas).
+  posterior:
+    video: posterior.mp4
     # Vara de 1 m: extremo superior e inferior en píxeles (imagen ya rotada, 1080x1920).
-    # Medido en el fotograma 150; verificar con `saque calibrate lateral`.
+    # Medido en el fotograma 150; verificar con `saque calibrate posterior`.
     # ground_plane: lleva la escala de la vara al plano de la jugadora con la altura de cámara
     # (la vara y la jugadora no están a la misma distancia de la cámara). pole = escala de la vara.
     calibration: {method: ground_plane, p_top: [990, 1174], p_bottom: [980, 1745], length_m: 1.0,
@@ -59,8 +64,8 @@ views:
     jacobian: {upper: brazo, fore: antebrazo, shoulder: hombro_der, elbow: codo_der,
                wrist: muneca_der}
     ball: {roi_y_max_px: 1100, max_start_y_px: 450}
-  posterior:
-    video: posterior.mp4
+  lateral:
+    video: lateral.mp4
     # La vara (línea de fondo) está más lejos de la cámara que la jugadora: sin corrección de
     # profundidad la estatura aparente sale ~2.3 m. ground_plane la corrige.
     calibration: {method: ground_plane, p_top: [500, 872], p_bottom: [520, 1318], length_m: 1.0,
@@ -80,15 +85,15 @@ views:
 
 serves:
   expected: 5
-  reference_view: lateral      # vista donde se fecha el impacto (la pelota se ve contra el cielo)
+  reference_view: posterior     # vista donde se fecha el impacto (la pelota se ve contra el cielo)
   impact_method: ball          # ball = fin de la caída de la pelota | wrist = máx. rapidez de muñeca
   min_separation_s: 3.0
   pre_impact_s: 3.0            # ventana de cada saque alrededor del impacto (el gesto empieza ~2.5 s antes)
   post_impact_s: 0.8
-  manual_impacts_s: {}         # ej. {lateral: [5.1, 13.4, ...]} para corregir la detección
+  manual_impacts_s: {}         # ej. {posterior: [5.1, 13.4, ...]} para corregir la detección
 
 filter:
-  type: butterworth            # butterworth | savgol
+  type: butterworth            # pasa-bajas sin desfase (filtfilt)
   order: 2
   cutoff_hz: null              # null = análisis de residuos de Winter por marcador
   cutoff_range_hz: [4, 20]
@@ -108,7 +113,7 @@ events:
   end_frac: 0.20
   sequence_margin_s: 0.05
   sequence_min_valid_frac: 0.5   # serie con <50 % de muestras válidas en la ventana -> sin pico (cadena incompleta)
-  # Cadena próximo-distal (vista lateral): series cuyo pico se ordena en el tiempo.
+  # Cadena próximo-distal (vista posterior = plano sagital): series cuyo pico se ordena en el tiempo.
   sequence:
     muslo: omega_seg_muslo
     tronco: omega_seg_tronco
@@ -118,7 +123,7 @@ events:
 
 # Indicadores por saque que se siguen a lo largo de la serie (posible fatiga).
 fatigue:
-  view: lateral
+  view: posterior
   min_valid_frac: 0.8          # picos con <80 % de muestras válidas en los 200 ms pre-impacto se excluyen
   # confidence: alta | media | baja. Los picos de ω del brazo dependen del QC (oclusiones y
   # escorzo 2D cerca del impacto): se reportan, pero no deben sostener conclusiones solos.
@@ -137,13 +142,13 @@ fatigue:
 body:
   com_cutoff_hz: 6.0           # filtro adicional del CoM antes de derivar dos veces
   posture_events: [inicio, inicio_flexion_rodilla, max_flex_rodilla, impacto, fin]
-  lever_view: lateral
+  lever_view: posterior
   lever_events: [max_flex_rodilla, impacto]
   lever_joints: [tobillo_der, rodilla_der, cadera_der, tobillo_izq, rodilla_izq, cadera_izq]
 
 inverse_dynamics:
   enabled: true
-  view: lateral
+  view: posterior
   # Supuestos exploratorios: GRF estimada por el CoM (sin plataforma) y muñeca sin carga externa.
   grf:
     mode: com                  # com = F = m(a_CoM + g) | none = GRF 0 (fase aérea)
@@ -166,3 +171,10 @@ inverse_dynamics:
     foot_gyration_fraction: 0.475
     upper_arm_gyration_fraction: 0.322
     forearm_gyration_fraction: 0.303
+
+# Valores de referencia para comparar (media, DE). Flexión = 180° − ángulo interior.
+referencias:
+  fuente: Jacquier-Bret y Gorce (2024)
+  flexion_rodilla_trofeo_deg: [64.5, 9.7]
+  flexion_codo_impacto_deg: [30.1, 15.9]
+  error_jacobiano_meta_pct: [10, 15]   # criterio de éxito del modelo v = J(θ)·ω

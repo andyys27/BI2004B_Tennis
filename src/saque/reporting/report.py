@@ -20,15 +20,14 @@ def _md(df: pd.DataFrame, cols: list[str] | None = None, floatfmt: str = ".3g") 
 
 
 def write_report(ctx, figures: list[Path]) -> Path:
-    t = ctx.paths.tables
     rep = ctx.paths.reports
     rel = lambda p: Path(p).relative_to(rep).as_posix()  # noqa: E731
     fig = {Path(p).stem: rel(p) for p in figures}
-    cal, serves, sync = _read(t / "calibracion.csv"), _read(t / "saques.csv"), _read(t / "sincronizacion.csv")
-    src = _read(t / "fuente_marcadores.csv")
-    trends, index = _read(t / "fatiga_tendencias.csv"), _read(t / "fatiga_indice.csv")
-    seq, jac = _read(t / "sequence.csv"), _read(t / "jacobian_metrics.csv")
-    phases = _read(t / "phases.csv")
+    cal, serves, sync = _read(ctx.paths.table("calibracion")), _read(ctx.paths.table("saques")), _read(ctx.paths.table("sincronizacion"))
+    src = _read(ctx.paths.table("fuente_marcadores"))
+    trends, index = _read(ctx.paths.table("fatiga_tendencias")), _read(ctx.paths.table("fatiga_indice"))
+    seq, jac = _read(ctx.paths.table("sequence")), _read(ctx.paths.table("jacobian_metrics"))
+    phases = _read(ctx.paths.table("phases"))
 
     lines = [
         "# Reporte: análisis cinemático del saque kick (MediaPipe + estampitas)",
@@ -53,7 +52,7 @@ def write_report(ctx, figures: list[Path]) -> Path:
     if not sync.empty:
         lines += ["Sincronización entre vistas: t_vista = t_referencia + lag_s (por correlación de la altura de cadera). El control compara con los impactos que la vista detecta por su cuenta con la muñeca:", "",
                   _md(sync), ""]
-    for k in ("deteccion_saques", "impactos_lateral", "impactos_posterior"):
+    for k in sorted(k for k in fig if k == "deteccion_saques" or k.startswith("impactos_")):
         if k in fig:
             lines += [f"![{k}]({fig[k]})", ""]
     if not phases.empty:
@@ -70,18 +69,20 @@ def write_report(ctx, figures: list[Path]) -> Path:
                   "(negativo = invertido). τ de Kendall = 1 indica el orden esperado.",
                   "", _md(seq, ["vista", "saque", "orden_observado", "tau_kendall", "n_invertidos",
                                 "lags_ms", "nota"]), ""]
-        if "secuencia_cinematica" in fig:
-            lines += [f"![secuencia]({fig['secuencia_cinematica']})", ""]
+        for k in ("secuencia_resumen", "secuencia_cinematica"):
+            if k in fig:
+                lines += [f"![{k}]({fig[k]})", ""]
     if "curvas_por_saque" in fig:
         lines += ["## 6. Curvas por saque (inicio → impacto)", f"![curvas]({fig['curvas_por_saque']})", ""]
-    jp = _read(t / "picos_articulares.csv")
+    jp = _read(ctx.paths.table("picos_articulares"))
     if "cinematica_articular" in fig or not jp.empty:
-        lines += ["## 6b. Cinemática angular θ, ω, α por articulación (vista lateral)",
+        lines += [f"## 6b. Cinemática angular θ, ω, α por articulación (vista {ctx.cfg['fatigue']['view']}, plano sagital)",
                   "Ángulos interiores (180° = articulación extendida), normalizados de inicio a impacto. "
                   "La banda gris es la media ± DE de los 5 saques. α es la segunda derivada del ángulo "
                   "filtrado y es la magnitud más ruidosa.", ""]
-        if "cinematica_articular" in fig:
-            lines += [f"![θωα]({fig['cinematica_articular']})", ""]
+        for k in ("cinematica_articular", "flexion_rodilla_codo"):
+            if k in fig:
+                lines += [f"![{k}]({fig[k]})", ""]
         if not jp.empty:
             g = jp.groupby(["vista", "articulacion", "magnitud", "unidad"]).agg(
                 media=("pico_abs", "mean"), de=("pico_abs", "std"),
@@ -89,7 +90,7 @@ def write_report(ctx, figures: list[Path]) -> Path:
                 frac_valida=("frac_valida", "mean")).reset_index()
             lines += ["Picos de |ω| y |α| entre inicio e impacto (media ± DE de los saques; tiempo "
                       "mediano respecto al impacto):", "", _md(g), ""]
-    vr = _read(t / "variabilidad_rmsd_articular.csv")
+    vr = _read(ctx.paths.table("variabilidad_rmsd"))
     if "variabilidad_saques" in fig or not vr.empty:
         lines += ["## 6c. Consistencia entre saques",
                   "DE entre saques a lo largo del gesto y RMSD de cada saque respecto a la curva media "
@@ -101,7 +102,7 @@ def write_report(ctx, figures: list[Path]) -> Path:
                           .reset_index(), floatfmt=".1f"), ""]
         if "variabilidad_saques" in fig:
             lines += [f"![variabilidad]({fig['variabilidad_saques']})", ""]
-    corr = _read(t / "correlaciones.csv")
+    corr = _read(ctx.paths.table("correlaciones"))
     if not corr.empty:
         top = corr.reindex(corr["rho"].abs().sort_values(ascending=False).index).head(10)
         lines += ["## 6d. Asociaciones entre indicadores por saque",
@@ -122,7 +123,7 @@ def write_report(ctx, figures: list[Path]) -> Path:
         "",
         "Confianza: *alta* = posiciones, ángulos y tiempos; *baja* = picos de velocidad angular del "
         "brazo, sensibles a oclusiones y escorzo 2D cerca del impacto (ver "
-        "`tables/fatiga_valores_por_saque.csv`, columna `frac_valida_pre_impacto`).",
+        "`tables/fatiga/fatiga_valores_por_saque.csv`, columna `frac_valida_pre_impacto`).",
         "",
         "Índice de fatiga (último tercio vs primer tercio, variables de desempeño):",
         "",
@@ -138,8 +139,8 @@ def write_report(ctx, figures: list[Path]) -> Path:
     for k, v in fig.items():
         if k.startswith(("jacobiano_", "dinamica_inversa_")) and k != "dinamica_inversa_picos":
             lines += [f"![{k}]({v})", ""]
-    body, post = _read(t / "cuerpo.csv"), _read(t / "posturas.csv")
-    rom, lev, idp = _read(t / "rom.csv"), _read(t / "palancas.csv"), _read(t / "picos_dinamica.csv")
+    body, post = _read(ctx.paths.table("cuerpo")), _read(ctx.paths.table("posturas"))
+    rom, lev, idp = _read(ctx.paths.table("rom")), _read(ctx.paths.table("palancas")), _read(ctx.paths.table("picos_dinamica"))
     if not body.empty:
         lines += ["## 9. Cuerpo completo: centro de masa, salto y fuerza del suelo estimada",
                   "Fuerza vertical estimada F = m(a_CoM + g) (suma de ambos pies). Fin del impulso = "
@@ -157,9 +158,22 @@ def write_report(ctx, figures: list[Path]) -> Path:
         tab = th.pivot_table(index=["vista", "variable"], columns="evento", values="valor",
                              aggfunc="mean").reset_index()
         lines += ["## 10. Ángulos en los eventos (media de los saques, °)", _md(tab, floatfmt=".0f"), ""]
-        for k in ("posturas_lateral", "posturas_posterior", "plano_frontal_posterior"):
+        for k in sorted(k for k in fig if k.startswith(("posturas_", "plano_frontal_"))):
             if k in fig:
                 lines += [f"![{k}]({fig[k]})", ""]
+        from .viz import reference_rows
+        refs = ctx.cfg.get("referencias") or {}
+        rows = reference_rows(post, ctx.cfg["fatigue"]["view"], refs)
+        if rows:
+            cmp = pd.DataFrame([dict(variable=r["nombre"].replace("\n", " "), jugadora=r["media"],
+                                     de=r["de"], n=r["n"], referencia=r["ref"], de_ref=r["ref_de"],
+                                     diferencia=r["media"] - r["ref"],
+                                     diferencia_en_de=(r["media"] - r["ref"]) / r["ref_de"]) for r in rows])
+            lines += ["## 10b. Comparación con la literatura",
+                      f"Flexión = 180° − ángulo interior. Referencia: {refs.get('fuente', '')} (media ± DE).",
+                      "", _md(cmp, floatfmt=".1f"), ""]
+            if "comparacion_literatura" in fig:
+                lines += [f"![comparacion_literatura]({fig['comparacion_literatura']})", ""]
     if not rom.empty:
         r = rom.groupby(["vista", "variable"])["rom_deg"].agg(["mean", "std"]).reset_index()
         lines += ["## 11. Rango de movimiento inicio → impacto (°)", _md(r, floatfmt=".1f"), ""]
@@ -170,8 +184,8 @@ def write_report(ctx, figures: list[Path]) -> Path:
         lines += ["## 12. Brazos de palanca del peso corporal (media de los saques)",
                   "Distancia horizontal de la articulación a la vertical por el CoM; momento estático "
                   "= m·g·brazo (sin fuerzas inerciales ni musculares).", "", _md(lv), ""]
-        if "palancas_lateral" in fig:
-            lines += [f"![palancas]({fig['palancas_lateral']})", ""]
+        for k in sorted(k for k in fig if k.startswith("palancas_")):
+            lines += [f"![palancas]({fig[k]})", ""]
     if not idp.empty:
         ip = idp.groupby(["parte", "variable", "unidad"])["pico_abs"].agg(["median", "min", "max"]).reset_index()
         lines += ["## 13. Picos de dinámica inversa y potencia articular (exploratorio)",
@@ -185,7 +199,7 @@ def write_report(ctx, figures: list[Path]) -> Path:
                   _md(ip, floatfmt=".1f"), ""]
         if "dinamica_inversa_picos" in fig:
             lines += [f"![picos]({fig['dinamica_inversa_picos']})", ""]
-    filt, qc = _read(t / "filtros.csv"), _read(t / "qc_resumen.csv")
+    filt, qc = _read(ctx.paths.table("filtros")), _read(ctx.paths.table("qc_resumen"))
     if not filt.empty or not qc.empty:
         lines += ["## 13b. Filtrado y control de calidad",
                   "Butterworth de orden 2 sin desfase; la fc de cada marcador sale del análisis de "

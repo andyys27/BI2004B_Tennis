@@ -1,15 +1,15 @@
-# Pipeline de procesamiento: análisis cinemático del saque kick (video + MediaPipe)
+# Metodología del pipeline (video + MediaPipe)
 
-> Documento maestro del pipeline (versión 0.2, 26-nov-2026). Contextos:
-> [`contexto_proyecto_saque_kick.md`](./contexto_proyecto_saque_kick.md) (objetivos),
-> [`contexto_bases_datos.md`](./contexto_bases_datos.md) (videos y CSV históricos) y
-> [`contexto_dinamica_inversa.md`](./contexto_dinamica_inversa.md) (modelo Newton-Euler 2D).
-> Convención interna: SI (m, s, rad), y hacia arriba. Todo parámetro vive en `config/pipeline.yaml`.
-
-La versión anterior (M1–M14 sobre exportaciones de Kinovea de un solo saque) se reemplazó. Se
-eliminaron los módulos que solo servían a Kinovea (`catalog`, `io_kinovea`, `sync` por offsets
-manuales); los de cálculo (filtrado, cinemática, eventos, Jacobiano, estadística, dinámica inversa)
-se conservaron y se adaptaron a datos con huecos.
+> Documento técnico del pipeline. Convención interna: SI (m, s, rad), y hacia arriba. Todo parámetro
+> vive en [`config/pipeline.yaml`](../config/pipeline.yaml). Ver también
+> [`contexto.md`](contexto.md), [`modelo_mecanico.md`](modelo_mecanico.md) y
+> [`resultados.md`](resultados.md).
+>
+> **Vistas** (nombre = posición de la cámara): **posterior** = detrás de la línea de fondo, mirando a
+> la red; como la jugadora saca de perfil a la red, ve su **plano sagital** y es la vista principal
+> (eventos, ángulos, Jacobiano, dinámica inversa). **lateral** = al costado, sobre la extensión de
+> la línea de fondo; ve la espalda de la jugadora (**plano frontal**). Hasta el 2-dic-2026 los
+> archivos de video estaban nombrados al revés; los números no cambian, solo la etiqueta.
 
 ---
 
@@ -76,8 +76,8 @@ Qué estampitas se usan se configura por vista (`views.<vista>.stickers`):
 
 | Vista | Estampitas usadas | Motivo |
 |---|---|---|
-| lateral | hombro, codo, muñeca, cadera, rodilla, tobillo, punta (lado derecho) | Lado de golpeo hacia la cámara |
-| posterior | cadera izq., rodilla izq., ambos tobillos | Las demás no se ven de espaldas |
+| posterior | hombro, codo, muñeca, cadera, rodilla, tobillo, punta (lado derecho) | Lado de golpeo hacia la cámara |
+| lateral | cadera izq., rodilla izq., ambos tobillos | Las demás no se ven de espaldas |
 
 ### 3.4 Impacto con la pelota (`ball.py`)
 La pelota se usa **solo para fechar el contacto**. Tras el lanzamiento reentra por arriba del cuadro y
@@ -85,7 +85,7 @@ cae con aceleración ≈ g; se sigue con predicción parabólica (ventana de 15 
 parte alta (y < 450 px) e ignorando manchas fijas del fondo. **Impacto = último punto de la caída**:
 el contacto saca a la pelota de la trayectoria. En los 5 saques el contacto ocurre 30–50 ms después
 del máximo de altura de la muñeca (consistente) y la verificación visual muestra la pelota en las
-cuerdas (`figures/impactos_lateral.png`). Si la pelota no se puede seguir, el respaldo es el máximo de
+cuerdas (`figures/impactos_posterior.png`). Si la pelota no se puede seguir, el respaldo es el máximo de
 rapidez de la muñeca cerca del candidato (y queda una advertencia).
 
 ---
@@ -107,7 +107,7 @@ resume en `tables/fuente_marcadores.csv`.
 
 ### 4.2 Calibración (`method: ground_plane`)
 La vara de 1 m da la escala **en su propio plano**, pero no está a la misma distancia de la cámara que
-la jugadora. En la vista posterior la vara está sobre la línea de fondo, más lejos que la jugadora, y
+la jugadora. En la vista lateral la vara está sobre la línea de fondo, más lejos que la jugadora, y
 sin corrección la estatura aparente salía 2.30 m. Se corrige con la altura conocida de la cámara
 (H = 1.30 m), suponiendo una cámara nivelada (pinhole):
 
@@ -116,13 +116,13 @@ sin corrección la estatura aparente salía 2.30 m. Se corrige con la altura con
   suelo en la postura más erguida;
 - origen: el suelo bajo sus pies, de modo que y es la altura sobre el suelo.
 
-Control (estatura aparente = nariz–pie / 0.92): **lateral 1.58 m, posterior 1.59 m** frente a 1.64 m
+Control (estatura aparente = nariz–pie / 0.92): **posterior 1.58 m, lateral 1.59 m** frente a 1.64 m
 reales. Las dos vistas coinciden y quedan 3.5 % abajo, lo que se atribuye a la postura (nunca del todo
 erguida) y a una posible inclinación leve de la cámara. Si el error pasa de 10 % se emite una
 advertencia. `method: pole` usa la escala de la vara sin corregir. Los extremos de la vara se miden
 con `saque calibrate <vista>`. Los ángulos no dependen de la escala.
 
-### 4.3 Control de calidad (todo queda en `tables/qc_log.csv`)
+### 4.3 Control de calidad (todo queda en `tables/calidad/qc_log.csv`)
 | Control | Criterio | Por qué |
 |---|---|---|
 | Longitud de segmento | salto entre fotogramas > 30 % de la mediana, o fuera de ±60 % | Un segmento rígido no cambia de golpe. En 2D sí cambia **gradualmente** por escorzo (el brazo a ~30 rad/s hasta ~25 % por fotograma), por eso el criterio es el salto. |
@@ -140,9 +140,9 @@ cada hueco** porque los bordes del filtro y de la derivada producían picos espu
 ### 4.5 Variables (`views.<vista>.segments/joints/linear`)
 - Ángulo absoluto de segmento `atan2(Δy, Δx)` (desenvuelto por tramos), y ángulo interior y con signo
   de articulación. ω y α en rad/s y rad/s². Posición, velocidad y aceleración lineal por marcador.
-- **Lateral (sagital aproximado):** tronco, brazo, antebrazo, muslo, pierna y pie, con ángulos de
+- **Posterior (sagital aproximado):** tronco, brazo, antebrazo, muslo, pierna y pie, con ángulos de
   hombro (elevación brazo-tronco), codo, cadera, rodilla y tobillo.
-- **Posterior (frontal):** líneas de hombros y de caderas, tronco, brazo y antebrazo, con codo y
+- **Lateral (frontal):** líneas de hombros y de caderas, tronco, brazo y antebrazo, con codo y
   ambas rodillas.
 
 ---
@@ -156,17 +156,17 @@ cada hueco** porque los bordes del filtro y de la derivada producían picos espu
 - **Ventana de cada saque**: de 3.0 s antes a 0.8 s después del impacto. El gesto empieza ~2.3 s
   antes; con 1.6 s quedaba fuera.
 - **Sincronización**: correlación cruzada de la altura media de cadera. Los saltos de los saques se
-  ven en las dos vistas: posterior = lateral + 0.64 s, con correlación 0.75. Como control, los
-  impactos que la vista posterior detecta por su cuenta con la muñeca difieren 0.13 s en mediana.
+  ven en las dos vistas: lateral = posterior + 0.64 s, con correlación 0.75. Como control, los
+  impactos que la vista lateral detecta por su cuenta con la muñeca difieren 0.13 s en mediana.
 - **Eventos**: inicio (fin de la última quietud de la muñeca, ≥ 0.1 s por debajo del 5 % del pico
   cerca del impacto, antes de la flexión de rodilla), inicio de flexión de rodilla (95 % del rango
   desde la postura erguida del segundo previo), máxima
   flexión de rodilla, pico de ω del codo, impacto y fin (rapidez < 20 % del pico). Fases:
   preparación (lanzamiento y armado), carga, aceleración y seguimiento.
-- **Vista posterior**: no detecta sus propios eventos. Usa los de la lateral trasladados con el
+- **Vista lateral**: no detecta sus propios eventos. Usa los de la posterior trasladados con el
   desfase entre vistas, porque su rapidez de muñeca nunca baja del umbral y el inicio caía en el
   borde de la ventana.
-- **Secuencia próximo-distal** (vista lateral): pico de |ω| (o rapidez de muñeca) de muslo → tronco
+- **Secuencia próximo-distal** (vista posterior): pico de |ω| (o rapidez de muñeca) de muslo → tronco
   → brazo → codo → muñeca entre el inicio y `sequence_margin_s` después del impacto. Usa `nanargmax`,
   y una serie con menos de `sequence_min_valid_frac` (50 %) de muestras válidas se omite. Se reportan
   el orden observado (`=` = mismo fotograma), los desfases en el orden esperado (negativo = invertido),
@@ -220,7 +220,7 @@ son válidas, el pico de ese saque se excluye. El valor original se conserva en 
 | Centro de masa | Media ponderada de 15 segmentos (fracciones de Winter); pesos renormalizados si falta un segmento (se descarta si falta > 20 % de la masa) | De pie: CoM ≈ 1.0 m |
 | Fuerza vertical del suelo | F = m(a_CoM + g), con el CoM filtrado a 6 Hz | De pie = 1.00–1.02 × peso. Cerca del impacto no es confiable (brazo) |
 | Impulso de piernas | Desde la máxima flexión de rodilla hasta la máxima velocidad vertical del CoM: pico de fuerza, impulso neto y v = impulso/m | v por impulso frente a v medida |
-| Elevación del CoM | Máximo en impacto ± 0.3 s menos la altura en la postura inicial | Lateral 0.14–0.18 m, posterior 0.21 m (escala) |
+| Elevación del CoM | Máximo en impacto ± 0.3 s menos la altura en la postura inicial | Posterior 0.14–0.18 m, lateral 0.21 m (escala) |
 | Tiempo de vuelo | **No se reporta** | La altura 2D de los pies no es confiable (pie sin estampita, pierna trasera elevada, desplazamiento en profundidad) |
 | Altura de contacto | Posición de la pelota al fin de su caída, convertida con la calibración | Solo en la vista donde se siguió la pelota |
 | Base de apoyo | Separación horizontal entre tobillos al inicio y en la carga | |
@@ -232,11 +232,11 @@ son válidas, el pico de ese saque se excluye. El valor original se conserva en 
 
 ## 7. Jacobiano y dinámica inversa
 
-- **Jacobiano** `v = v_hombro + J(θ)ω` (brazo planar de 2 eslabones, vista lateral). La validación
+- **Jacobiano** `v = v_hombro + J(θ)ω` (brazo planar de 2 eslabones, vista posterior). La validación
   frente a la derivada directa de la muñeca es casi una identidad. Lo informativo es el **CV de las
   longitudes** (≈ 0.2–0.26), que confirma el escorzo 2D: el brazo no se mueve en el plano de la
   cámara.
-- **Dinámica inversa** (vista lateral, por saque):
+- **Dinámica inversa** (vista posterior, por saque):
   - tren superior: hombro y codo, con la muñeca libre;
   - tren inferior: pie, pierna y muslo con **GRF estimada por el centro de masa**
     (`inverse_dynamics.grf`). Las componentes son F_x = m·a_x,CoM y F_z = m·(a_z,CoM + g). Se
@@ -260,7 +260,7 @@ son válidas, el pico de ese saque se excluye. El valor original se conserva en 
 ## 8. Limitaciones y decisiones
 
 La discusión sobre la idealización en segmentos rígidos frente al sólido continuo está en
-[`solido_continuo.md`](solido_continuo.md).
+[`modelo_mecanico.md`](modelo_mecanico.md).
 
 1. Cada vista es una proyección 2D. Las rotaciones fuera del plano (rotación interna del hombro,
    pronación) no se miden y alteran los ángulos proyectados.
@@ -279,21 +279,21 @@ La discusión sobre la idealización en segmentos rígidos frente al sólido con
 
 | Archivo | Contenido |
 |---|---|
-| `tables/calibracion.csv` | escala, estatura aparente, fps real, fotogramas perdidos |
-| `tables/fuente_marcadores.csv` | % estampita / MediaPipe / hueco por marcador |
-| `tables/saques.csv`, `sincronizacion.csv` | impactos, ventanas, método, desfase entre vistas |
-| `tables/events.csv`, `phases.csv`, `sequence.csv`, `peaks.csv` | eventos y fases por saque |
-| `tables/fatiga_*.csv` | valores por saque, tendencias, índice |
-| `tables/curvas_normalizadas.csv`, `variabilidad_*.csv` | curvas 0–100 % y variabilidad entre saques |
-| `tables/jacobian_metrics.csv`, `descriptives.csv`, `filtros.csv`, `qc_log.csv` | validación y trazabilidad |
-| `tables/picos_articulares.csv`, `curvas_articulares.csv`, `variabilidad_*_articular.csv` | θ/ω/α por articulación y consistencia |
-| `tables/correlaciones.csv` | ρ de Spearman entre indicadores por saque |
-| `tables/residuos_winter.csv`, `qc_resumen.csv` | curvas R(fc) del filtrado y muestras anuladas por control |
-| `data/processed/<vista>/saque_XX/` | cinemática, Jacobiano y dinámica inversa por saque |
-| `figures/` | detección de saques, impactos con esqueleto, fuentes, fases, secuencia cinemática, θ/ω/α, variabilidad, correlaciones, curvas, fatiga, Jacobiano y su validación, residuos de Winter, QC, dinámica inversa |
+| `reports/resultados.json` | **punto de entrada del frontend**: metadatos, métricas clave por saque, resumen (media ± DE), advertencias e índice de tablas, figuras y series |
+| `reports/report.md` | reporte automático con todas las tablas y figuras |
+| `reports/tables/calidad/calibracion.csv`, `calidad/fuente_marcadores.csv`, `calidad/filtros.csv`, `calidad/residuos_winter.csv`, `calidad/qc_log.csv`, `calidad/qc_resumen.csv`, `calidad/advertencias.csv` | calibración, origen de los marcadores, filtrado y control de calidad |
+| `reports/tables/saques/saques.csv`, `saques/sincronizacion.csv`, `saques/events.csv`, `saques/phases.csv` | impactos, ventanas, desfase entre vistas, eventos y fases por saque |
+| `reports/tables/secuencia/sequence.csv`, `secuencia/peaks.csv`, `cinematica/picos_articulares.csv` | secuencia próximo-distal y picos de ω/α |
+| `reports/tables/cinematica/curvas_normalizadas.csv`, `cinematica/curvas_articulares.csv`, `cinematica/variabilidad_banda.csv`, `cinematica/variabilidad_rmsd.csv` | curvas 0–100 % (inicio → impacto) y consistencia entre saques |
+| `reports/tables/cinematica/posturas.csv`, `cinematica/rom.csv`, `cinetica/cuerpo.csv`, `cinetica/palancas.csv` | ángulos por evento, rango de movimiento, CoM/GRF estimada y palancas |
+| `reports/tables/jacobiano/jacobian_metrics.csv`, `cinetica/picos_dinamica.csv` | validación del Jacobiano y picos de dinámica inversa |
+| `reports/tables/fatiga/fatiga_*.csv`, `fatiga/correlaciones.csv` | indicadores por saque, tendencias e índice de fatiga; ρ de Spearman |
+| `reports/figures/<tema>/*.png` | figuras del reporte, agrupadas por tema (calidad, saques, cinematica, secuencia, jacobiano, cinetica, fatiga) |
+| `data/processed/<vista>/kinematics.parquet` | cinemática del video completo (θ, ω, α, velocidades, CoM) |
+| `data/processed/<vista>/saques_{cinematica,jacobiano,dinamica_inversa,potencia}.parquet` | series por saque (columna `saque`; `parte` = tren superior/inferior) |
 
 ## 10. Pruebas
-`pytest`: 62 pruebas con datos sintéticos, sin video:
+`pytest`: 61 pruebas con datos sintéticos, sin video:
 - estampitas y malla temporal con fotogramas perdidos;
 - calibración, fusión y duplicados, y controles de QC;
 - filtrado por tramos y recorte de bordes;
