@@ -22,7 +22,7 @@ from saque.processing.qc import QCLog, fill_short_gaps, markers_in, mask_outlier
 
 from . import settings as S
 
-VERSION = 1
+VERSION = 2
 ORDEN = ["rodilla", "cadera", "codo", "muneca"]
 
 
@@ -122,6 +122,41 @@ def _num(v):
     return None if not math.isfinite(v) else round(v, 4)
 
 
+def _curvas(k: pd.DataFrame, ti: float, mod: dict, paso_s: float = 0.01) -> dict:
+    """Curvas remuestreadas cada 10 ms alrededor del impacto, para graficar en la página.
+    Ángulos anatómicos en grados; rapideces de la secuencia normalizadas a su máximo (0–1)."""
+    a, b = S.CURVAS["desde_s"], S.CURVAS["hasta_s"]
+    tq = np.round(np.arange(a, b + paso_s / 2, paso_s), 3)
+    t = k["time_s"].to_numpy(float) - ti
+
+    def rs(v: np.ndarray) -> np.ndarray:
+        ok = np.isfinite(v)
+        if ok.sum() < 2:
+            return np.full(tq.size, np.nan)
+        out = np.interp(tq, t[ok], v[ok], left=np.nan, right=np.nan)
+        # no inventar datos sobre huecos largos
+        gap = np.interp(tq, t, (~ok).astype(float), left=1, right=1) > 0.5
+        out[gap] = np.nan
+        return out
+
+    def lista(v: np.ndarray, nd: int) -> list:
+        return [None if not np.isfinite(x) else round(float(x), nd) for x in v]
+
+    c: dict = {"t_ms": [int(round(1000 * x)) for x in tq]}
+    for nombre, col in (("rodilla_deg", "theta_anat_rodilla"), ("codo_deg", "theta_anat_codo")):
+        if col in k:
+            c[nombre] = lista(np.degrees(rs(k[col].to_numpy(float))), 1)
+    sec = {}
+    for lab, col in mod["sequence"].items():
+        if col in k:
+            v = rs(k[col].to_numpy(float))
+            pre = v[tq <= 0]                      # normalizar con el máximo antes del impacto
+            mx = np.nanmax(pre) if np.isfinite(pre).any() else np.nan
+            sec[lab] = lista(v / mx if np.isfinite(mx) and mx > 0 else v * np.nan, 3)
+    c["secuencia_norm"] = sec
+    return c
+
+
 def _analizar_saque(k: pd.DataFrame, w: pd.Series, lado: str, mod: dict, avisos: list) -> dict:
     s = int(w["saque"])
     t = k["time_s"].to_numpy()
@@ -165,7 +200,8 @@ def _analizar_saque(k: pd.DataFrame, w: pd.Series, lado: str, mod: dict, avisos:
         picos_ms={a: (None if b.get("censurado") else _num(1000 * (b["t"] - ti))) for a, b in peaks.items()},
         no_medibles=[a for a, b in peaks.items() if b.get("censurado")])
     return dict(saque=s, t_impacto_s=_num(ti), fases_ms=fases,
-                metricas={a: _num(b) for a, b in metricas.items()}, secuencia=secuencia)
+                metricas={a: _num(b) for a, b in metricas.items()}, secuencia=secuencia,
+                curvas=_curvas(k, ti, mod))
 
 
 # ------------------------------------------------------------------ API

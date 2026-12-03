@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { NOMBRES, decimales, fmt } from "@/lib/format";
 import { guardar, jugadores, pendiente } from "@/lib/historial";
+import GraficasAnalisis, { type Curvas } from "@/components/GraficasAnalisis";
 
 const WORKER = (process.env.NEXT_PUBLIC_WORKER_URL ?? "").replace(/\/$/, "");
 const UNIDAD: Record<string, string> = {
@@ -17,7 +18,9 @@ const ORIENTATIVA = new Set([
 
 type Stat = { media: number | null; de: number | null; n: number };
 type SaqueWeb = { saque: number; t_impacto_s: number; fases_ms: Record<string, number | null>;
-  metricas: Record<string, number | null>; secuencia: { orden_observado: string; no_medibles: string[] } };
+  metricas: Record<string, number | null>;
+  secuencia: { orden_observado: string; picos_ms?: Record<string, number | null>; no_medibles: string[] };
+  curvas?: Curvas };
 type ResWeb = { n_saques: number; resumen: Record<string, Stat>; saques: SaqueWeb[];
   literatura: { fuente: string; comparaciones: { metrica: string; usuario: number | null; referencia: number;
     de_referencia: number; diferencia_en_de: number | null }[] };
@@ -226,17 +229,9 @@ export default function Analiza() {
               </div>
             </section>
             <section className="sec">
-              <h2>Frente a la literatura</h2>
-              <div className="grid g2">
-                {res.literatura.comparaciones.map((c) => (
-                  <div className="card kpi" key={c.metrica}>
-                    <div className="k">{NOMBRES[c.metrica] ?? c.metrica}</div>
-                    <div className="v">{fmt(c.usuario)}<small>°</small></div>
-                    <div className="s">Referencia {fmt(c.referencia)} ± {fmt(c.de_referencia)}° ({res.literatura.fuente})
-                      {c.diferencia_en_de !== null && ` · ${c.diferencia_en_de > 0 ? "+" : ""}${fmt(c.diferencia_en_de)} DE`}</div>
-                  </div>
-                ))}
-              </div>
+              <h2>Gráficas</h2>
+              <p className="bajada">Curvas alrededor del impacto (0 ms). Comparación con {res.literatura.fuente}.</p>
+              <GraficasAnalisis saques={res.saques} comparaciones={res.literatura.comparaciones} />
             </section>
             {res.video_control && (
               <section className="sec">
