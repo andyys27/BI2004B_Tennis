@@ -193,7 +193,7 @@ export default function Analiza() {
                 {est.estado === "en_cola" ? "En cola" : est.estado === "procesando" ? "Procesando" : "Error"}
               </span>
               <p>{est.mensaje}</p>
-              {est.estado !== "error" && <p className="nota">Suele tardar 1–5 minutos. Puedes guardar este enlace y volver después.</p>}
+              {est.estado !== "error" && <p className="nota">Suele tardar 6–7 minutos. Puedes guardar este enlace y volver después.</p>}
               {est.estado === "error" && <a className="btn solid" href="analiza">Intentar con otro video ›</a>}
             </div>
           </section>
