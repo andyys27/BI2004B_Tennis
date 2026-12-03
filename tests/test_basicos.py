@@ -205,3 +205,31 @@ def test_desfase_comun_impuesto_al_clip():
     yk = np.interp(tk + 5.2, t, y)
     assert r_at_offset(t, y, tk, yk, 5.2) == pytest.approx(1.0, abs=1e-6)
     assert r_at_offset(t, y, tk, yk, 5.25) < 0.999
+
+
+# ------------------------------------------------------------------ pipeline web (paralelo)
+def test_web_calibracion_por_estatura():
+    from saque_web.analyze import calibracion_por_estatura
+    n = 50
+    px = pd.DataFrame({"y_nariz": np.full(n, 100.0), "x_nariz": np.full(n, 500.0),
+                       "y_punta_der": np.full(n, 1100.0), "x_punta_der": np.full(n, 520.0),
+                       "y_talon_der": np.full(n, 1100.0), "x_talon_der": np.full(n, 480.0)})
+    cal = calibracion_por_estatura(px, 1.70)
+    # nariz -> pie = 1000 px = 0.92 · 1.70 m
+    assert cal.m_per_px == pytest.approx(0.92 * 1.70 / 1000)
+    assert cal.origin_px[1] == pytest.approx(1100.0)
+
+
+def test_web_rechaza_persona_pequena():
+    from saque_web.analyze import VideoNoValido, calibracion_por_estatura
+    px = pd.DataFrame({"y_nariz": [100.0] * 5, "x_nariz": [0.0] * 5,
+                       "y_punta_der": [150.0] * 5, "x_punta_der": [0.0] * 5})
+    with pytest.raises(VideoNoValido):
+        calibracion_por_estatura(px, 1.70)
+
+
+def test_web_modelo_lado_izquierdo():
+    from saque_web.analyze import modelo
+    m = modelo("izq")
+    assert m["joints"]["codo"] == ["hombro_izq", "codo_izq", "muneca_izq"]
+    assert m["sequence"]["muneca"] == "speed_muneca_izq"

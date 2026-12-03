@@ -1,7 +1,7 @@
 """Video de control: esqueleto y marcadores dibujados sobre el video original.
 
 Colores (BGR de OpenCV sobre RGB): naranja = estampita detectada, azul = MediaPipe,
-sin punto = hueco. Arriba a la izquierda: tiempo, fotograma y número de saque si aplica.
+sin punto = hueco. La cara se pixela en todos los fotogramas (privacidad). Arriba a la izquierda: tiempo, fotograma y número de saque si aplica.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
+from .privacy import blur_circle, head_track
 from .reader import frame_times, iter_frames, probe
 
 BONES = [("hombro", "codo"), ("codo", "muneca"), ("hombro", "cadera"), ("cadera", "rodilla"),
@@ -56,6 +57,7 @@ def render_overlay(video_path: Path, markers_px: pd.DataFrame, out_path: Path,
     f0 = int(np.searchsorted(times, start_s))
     f1 = int(np.searchsorted(times, end_s))
     by_frame = markers_px.dropna(subset=["frame"]).set_index(markers_px["frame"].dropna().astype(int))
+    head = head_track(markers_px)
     w, h = int(info.width * scale) // 2 * 2, int(info.height * scale) // 2 * 2
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -64,7 +66,14 @@ def render_overlay(video_path: Path, markers_px: pd.DataFrame, out_path: Path,
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
         for i, img in iter_frames(info, f0, f1 - f0, times=times):
-            frame = draw(img, by_frame.loc[i]) if i in by_frame.index else img.copy()
+            frame = img.copy()
+            if len(head):
+                k = head.index[min(np.searchsorted(head.index, i), len(head) - 1)]
+                hc = head.loc[k]
+                if np.isfinite(hc).all():
+                    blur_circle(frame, hc["cx"], hc["cy"], hc["r"])
+            if i in by_frame.index:
+                frame = draw(frame, by_frame.loc[i])
             t = times[i]
             label = f"t={t:6.2f}s  f={i}"
             if serves is not None:
