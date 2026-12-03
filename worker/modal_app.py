@@ -18,7 +18,6 @@ API (la usa web/app/analiza):
 Privacidad: el video original se borra en cuanto termina el análisis (con o sin error). El video de
 control se genera con la cara pixelada. Los resultados se guardan RETENCION_DIAS días.
 """
-from __future__ import annotations
 
 import os
 import time
@@ -38,15 +37,22 @@ LIMITE_DIA_IP = 5
 LIMITE_DIA_CODIGO = 30
 LIMITE_DIA_TOTAL = 150
 
-image = (
+base = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "libgl1", "libglib2.0-0", "curl")
+    .apt_install("ffmpeg", "libgl1", "libgles2", "libegl1", "libglib2.0-0", "curl")
     .pip_install("numpy", "pandas", "pyarrow", "scipy", "matplotlib", "pyyaml",
                  "mediapipe>=0.10.30,<1.0", "fastapi[standard]", "python-multipart")
     .run_commands(f"mkdir -p /models && curl -L -o /models/pose_landmarker_full.task {MODEL_URL}")
-    .add_local_dir(ROOT / "src" / "saque", remote_path="/root/saque")
-    .add_local_dir(ROOT / "src" / "saque_web", remote_path="/root/saque_web")
 )
+
+
+def _con_codigo(img: modal.Image) -> modal.Image:
+    # Los archivos locales van al final (Modal no permite pasos de construcción después).
+    return (img.add_local_dir(ROOT / "src" / "saque", remote_path="/root/saque")
+               .add_local_dir(ROOT / "src" / "saque_web", remote_path="/root/saque_web"))
+
+
+image = _con_codigo(base)
 
 app = modal.App("saque-web")
 datos = modal.Volume.from_name("saque-web-datos", create_if_missing=True)
@@ -95,8 +101,8 @@ def limpiar() -> None:
     datos.commit()
 
 
-@app.function(image=image.env({"ALLOWED_ORIGINS": os.environ.get("ALLOWED_ORIGINS", "*"),
-                               "CODIGOS": os.environ.get("CODIGOS", "")}),
+@app.function(image=_con_codigo(base.env({"ALLOWED_ORIGINS": os.environ.get("ALLOWED_ORIGINS", "*"),
+                                          "CODIGOS": os.environ.get("CODIGOS", "")})),
               volumes={str(DIR): datos})
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
