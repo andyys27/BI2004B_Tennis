@@ -97,8 +97,8 @@
       "descripcion": "Desfase entre el pico de extensión de rodilla y el de la muñeca"
     },
     "tau_proximo_distal": {
-      "media": 0.8332,
-      "de": 0.0854,
+      "media": 0.855,
+      "de": 0.0528,
       "n": 5,
       "unidad": "",
       "descripcion": "τ de Kendall del orden próximo-distal (1 = ideal)"
@@ -180,7 +180,7 @@
         "retraso_codo_piernas_ms": 12.483,
         "altura_contacto_m": 2.1395,
         "desfase_rodilla_muneca_ms": 91.542,
-        "tau_proximo_distal": 0.7071,
+        "tau_proximo_distal": 0.8165,
         "error_jacobiano_pct": 7.606,
         "error_jacobiano_vector_pct": 28.3126,
         "elevacion_max_com_m": 0.1958,

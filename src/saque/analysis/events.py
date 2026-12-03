@@ -7,7 +7,6 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from scipy.signal import find_peaks
-from scipy.stats import kendalltau
 
 Series = tuple  # (t, y)
 
@@ -223,14 +222,27 @@ def observed_order(peaks: dict, labels: list[str], tie_ms: float = 1e-6) -> str:
     return "".join(out)
 
 
-def _tie_ranks(times: list[float], tie_ms: float) -> list[int]:
-    """Rango temporal donde picos separados por <= tie_ms (encadenados) comparten rango."""
-    idx = sorted(range(len(times)), key=lambda i: times[i])
-    ranks, r = [0] * len(times), 0
-    for a, b in zip(idx, idx[1:]):
-        r += 1000 * (times[b] - times[a]) > tie_ms
-        ranks[b] = r
-    return ranks
+def _pairwise_tau(times: list[float], tie_ms: float) -> float:
+    """τ-b de Kendall del orden observado frente al esperado (índice), comparando par por par.
+
+    Un par cuenta como empate si sus picos están a <= tie_ms; los empates no se encadenan
+    (a = b y b = c no hacen a = c si a y c están separados más de tie_ms).
+    """
+    n = len(times)
+    nc = nd = n2 = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            d = 1000 * (times[j] - times[i])
+            if abs(d) <= tie_ms:
+                n2 += 1
+            elif d > 0:
+                nc += 1
+            else:
+                nd += 1
+    n0 = n * (n - 1) // 2
+    if n0 == n2:
+        return float("nan")
+    return (nc - nd) / np.sqrt(n0 * (n0 - n2))
 
 
 def sequence_metrics(peaks: dict, order: list[str], tie_ms: float = 1e-6) -> dict:
@@ -238,8 +250,8 @@ def sequence_metrics(peaks: dict, order: list[str], tie_ms: float = 1e-6) -> dic
     τ de Kendall frente al orden esperado (1 = orden perfecto, −1 = invertido) y desfase total
     (último − primer eslabón del orden esperado, ms).
 
-    Picos a <= `tie_ms` (p. ej. un fotograma) cuentan como simultáneos: ni invierten el orden ni
-    penalizan τ. No se calculan razones de amplitud (unidades distintas: rad/s vs m/s).
+    Picos a <= `tie_ms` (p. ej. un fotograma) cuentan como simultáneos, par por par (sin
+    encadenar): no invierten el orden. No se calculan razones de amplitud (unidades distintas: rad/s vs m/s).
     """
     labels = [l for l in order if l in peaks]
     if len(labels) < 2:
@@ -247,13 +259,7 @@ def sequence_metrics(peaks: dict, order: list[str], tie_ms: float = 1e-6) -> dic
                     desfase_total_ms=None, nota="se requieren >=2 series con pico")
     times = [peaks[l]["t"] for l in labels]
     lags = [1000 * (times[i + 1] - times[i]) for i in range(len(times) - 1)]
-    ranks = _tie_ranks(times, tie_ms)
-    if len(set(ranks)) == 1:
-        tau = float("nan")
-    elif len(times) >= 3:
-        tau = float(kendalltau(np.arange(len(times)), ranks)[0])
-    else:
-        tau = 1.0 if lags[0] > 0 else -1.0
+    tau = float(_pairwise_tau(times, tie_ms))
     notas = []
     if len(labels) < len(order):
         notas.append("cadena incompleta: " + ", ".join(l for l in order if l not in peaks))

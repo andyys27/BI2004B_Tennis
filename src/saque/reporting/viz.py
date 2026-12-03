@@ -1079,7 +1079,7 @@ def plot_jacobian_error(metrics: pd.DataFrame, target: list | None, view: str, p
 
 
 def plot_sequence_summary(seq: pd.DataFrame, path: Path) -> Path:
-    """τ de Kendall del orden próximo-distal y desfase total (primer → último eslabón) por saque.
+    """τ de Kendall del orden próximo-distal y desfase rodilla → muñeca por saque.
     Resaltados: saques sin ninguna pareja de eslabones invertida (empates a ≤ 1 fotograma aparte)."""
     seq = seq.sort_values("saque")
     ok = (seq["n_invertidos"] == 0).to_numpy()
@@ -1104,7 +1104,7 @@ def plot_sequence_summary(seq: pd.DataFrame, path: Path) -> Path:
         a2.text(i, v + 2, f"{v:.0f}", ha="center", fontsize=8)
     if np.isfinite(w).any():
         a2.set_ylim(min(0, np.nanmin(w) * 1.2), max(1, np.nanmax(w) * 1.2))
-    a2.set_title("Desfase primer → último eslabón (ms)", loc="left")
+    a2.set_title("Desfase rodilla → muñeca (ms)", loc="left")
     fig.suptitle(f"Azul: sin parejas invertidas ({int(ok.sum())} de {len(ok)} saques)", x=0.01,
                  ha="left", fontsize=9, color=TEXT2)
     fig.tight_layout()

@@ -103,6 +103,15 @@ def test_empate_de_un_fotograma_no_penaliza_tau():
     assert sm["desfase_total_ms"] == pytest.approx(100)
 
 
+def test_empates_no_se_encadenan_en_tau():
+    # cadera 8 ms antes que rodilla, codo 8 ms después de rodilla: cadera y codo a 16 ms no empatan
+    peaks = {"rodilla": {"t": -0.1834}, "cadera": {"t": -0.1917}, "codo": {"t": -0.1751},
+             "muneca": {"t": -0.0919}}
+    sm = events.sequence_metrics(peaks, ["rodilla", "cadera", "codo", "muneca"], tie_ms=9)
+    assert sm["tau"] == pytest.approx(4 / np.sqrt(6 * 4))
+    assert sm["n_invertidos"] == 0
+
+
 def test_jacobiano_excluye_escorzo_del_error():
     from saque.analysis.jacobian import jacobian_from_kinematics
     from saque.processing import kinematics

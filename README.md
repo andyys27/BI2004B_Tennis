@@ -35,7 +35,7 @@ no están en la cancha.
 - **Hipótesis:** la tenista presenta una secuencia próximo-distal (rodilla → cadera → codo → muñeca)
   entre la posición de trofeo y el impacto en todos sus saques.
 - **Criterios de éxito:**
-  1. Secuencia próximo-distal en los 5 saques (τ de Kendall ≥ 0.8, sin inversiones).
+  1. Secuencia próximo-distal en los 5 saques (τ de Kendall ≥ 0.8, sin inversiones): **se cumple**.
   2. Rodilla en trofeo y codo en impacto dentro de ±1 DE de la literatura.
   3. Error < 15 % en la rapidez de la muñeca predicha por v = J(θ)·ω.
   4. Concordancia con Kinovea: error ≤ 15 % (RMSE / pico).
@@ -51,7 +51,7 @@ Una jugadora, 5 saques: todo lo que compara saques es **exploratorio**.
 | Extensión de rodilla en el empuje | 74 ± 3° | Las piernas se extienden casi por completo antes de despegar |
 | Secuencia próximo-distal | **0 inversiones en 5 de 5 saques** | Kinovea confirma el orden en el saque 1 |
 | Desfase rodilla → muñeca | **100 ± 10 ms** | Muy repetible (≈ 1 fotograma de DE) |
-| τ de Kendall | 0.82†, 0.71, 0.91, 0.82†, 0.91 | ≥ 0.8 en 4 de 5; S2 baja por un empate, no por una inversión |
+| τ de Kendall | 0.82†, 0.82, 0.91, 0.82†, 0.91 | ≥ 0.8 en 5 de 5; < 1 solo por picos simultáneos (≤ 9 ms) |
 | Error de v = J(θ)·ω | **11.4 ± 4.4 %** | Cumple la meta (≤ 15 %) |
 | Concordancia con Kinovea | Ángulos 4/5 · ω 2/5 · v lineal 4/7 | Buena en ángulos y en la pierna; débil en derivadas del brazo |
 

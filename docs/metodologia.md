@@ -187,7 +187,8 @@ cada hueco** porque los bordes del filtro y de la derivada producían picos espu
     (`n_eslabones` en `sequence.csv`).
   - **Secuencia en Kinovea** (`secuencia/secuencia_kinovea.csv`): las mismas reglas aplicadas a las
     series de Kinovea del saque digitalizado, como referencia externa.
-  - Picos a ≤ `sequence_tie_ms` (9 ms, un fotograma) cuentan como simultáneos: no cuentan como
+  - Picos a ≤ `sequence_tie_ms` (9 ms, un fotograma) cuentan como simultáneos, par por par y sin encadenar
+    (a = b y b = c no implican a = c): no cuentan como
     inversión ni bajan τ.
   - Se reportan el orden observado, los desfases entre eslabones (negativo = invertido), el número
     de inversiones, el **desfase total rodilla → muñeca** (cifra principal) y el τ de Kendall.

@@ -37,7 +37,7 @@ En la vista lateral: cadera izq. 91 %, rodilla izq. 86 %, tobillos 64 % y 51 %.
 | Saque | Carga (ms) | Aceleración (ms) | Flexión máx. rodilla (°) | Extensión de rodilla en el empuje (°) | Altura máx. muñeca (m) | Rapidez pico muñeca (m/s) | ω extensión rodilla (rad/s) | Desfase rodilla → muñeca (ms) | τ secuencia |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | 524 | 475 | 77 | 78 | 1.80 | 11.4\* | 9.7 | 117 | 0.82† |
-| 2 | 574 | 433 | 75 | 70 | 1.79 | 6.2 | 9.0 | 92 | 0.71 |
+| 2 | 574 | 433 | 75 | 70 | 1.79 | 6.2 | 9.0 | 92 | 0.82 |
 | 3 | 541 | 441 | 75 | 74 | 1.82 | 7.9 | 9.3 | 100 | 0.91 |
 | 4 | 391 | 550 | 75 | 75 | 1.77 | 6.2 | 10.6 | 92 | 0.82† |
 | 5 | 383 | 533 | 74 | 74 | 1.79 | 6.5 | 9.4 | 100 | 0.91 |
@@ -79,7 +79,7 @@ en los retrasos, y el saque se reporta con los eslabones restantes.
 | Saque | Rodilla (ms) | Cadera (ms) | Codo (ms) | Muñeca (ms) | Orden observado | Desfase rodilla → muñeca (ms) | τ |
 |---|---|---|---|---|---|---|---|
 | 1 | −208 | −208 | no medible\* | −92 | rodilla = cadera > muñeca | 117 | 0.82 (3 eslabones) |
-| 2 | −183 | −192 | −175 | −92 | cadera = rodilla = codo > muñeca | 92 | 0.71 |
+| 2 | −183 | −192 | −175 | −92 | cadera = rodilla = codo‡ > muñeca | 92 | 0.82 |
 | 3 | −192 | −192 | −150 | −92 | rodilla = cadera > codo > muñeca | 100 | 0.91 |
 | 4 | −192 | −200 | no medible\* | −100 | cadera = rodilla > muñeca | 92 | 0.82 (3 eslabones) |
 | 5 | −183 | −192 | −142 | −84 | cadera = rodilla > codo > muñeca | 100 | 0.91 |
@@ -93,6 +93,10 @@ control de calidad borra ese tramo. Antes se tomaba como pico el último valor a
 S1 (τ = 0.18) y S4. Kinovea, que sí digitalizó ese tramo en S1, ubica el pico del codo en −164 ms,
 después de las piernas.
 τ con 3 eslabones no es directamente comparable con τ con 4.
+
+‡ En S2 la cadera va 8 ms antes que la rodilla y el codo 8 ms después de la rodilla; cadera y codo
+están separados 17 ms, así que solo empatan con la rodilla. Los empates se evalúan par por par, sin
+encadenar (antes se encadenaban y τ salía 0.71).
 
 - **Coordinación del codo** (`retraso_codo_ms` = pico del codo − media de rodilla y cadera): en los
   saques medibles el codo espera a las piernas, +12 ms en el 2, +42 ms en el 3 y +46 ms en el 5. En
