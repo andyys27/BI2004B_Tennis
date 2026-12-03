@@ -204,6 +204,7 @@ def plot_impact_montage(frames: list[tuple[int, np.ndarray, pd.Series]], view: s
 
 def make_figures(ctx) -> list[Path]:
     """Genera todas las figuras posibles a partir de las tablas y datos procesados."""
+    from ..video.privacy import anonymize
     from ..video.reader import frame_times, probe, read_frame
 
     figs: list[Path] = []
@@ -262,7 +263,7 @@ def make_figures(ctx) -> list[Path]:
         for _, s in serves[serves["vista"] == view].iterrows():
             row = px.iloc[int(np.argmin(np.abs(px["time_s"] - s["t_impacto"])))]
             if pd.notna(row["frame"]):
-                frames.append((int(s["saque"]), read_frame(info, int(row["frame"]), times), row))
+                frames.append((int(s["saque"]), anonymize(read_frame(info, int(row["frame"]), times), row), row))
         if frames:
             figs.append(plot_impact_montage(frames, view, ctx.paths.figure(f"impactos_{view}")))
         bcfg = ctx.cfg["body"]
@@ -276,7 +277,7 @@ def make_figures(ctx) -> list[Path]:
                 if pd.isna(row["frame"]):
                     continue
                 x_com = float(center_of_mass(row.to_frame().T.reset_index(drop=True))["x_com"].iloc[0])
-                lf.append((int(e["saque"]), read_frame(info, int(row["frame"]), times), row, x_com))
+                lf.append((int(e["saque"]), anonymize(read_frame(info, int(row["frame"]), times), row), row, x_com))
             if lf:
                 figs.append(plot_levers_montage(
                     lf, bcfg["lever_joints"], ctx.paths.figure(f"palancas_{view}"),
@@ -962,6 +963,7 @@ def plot_example_frames(video: Path, markers_px: pd.DataFrame, events: pd.DataFr
     Los valores son los de posturas.csv (cinemática filtrada), no los del píxel crudo.
     """
     import cv2
+    from ..video.privacy import anonymize
     from ..video.reader import probe, read_frame
     if not Path(video).is_file():
         return None
@@ -977,12 +979,7 @@ def plot_example_frames(video: Path, markers_px: pd.DataFrame, events: pd.DataFr
     for ax, (ev, title, joints) in zip(axes, panels):
         r = markers_px.iloc[int((markers_px["time_s"] - e[ev]).abs().argmin())]
         img = read_frame(info, int(r["frame"])).copy()
-        if np.isfinite(r.get("x_nariz", np.nan)):
-            sw = abs(r["x_hombro_der"] - r["x_hombro_izq"])
-            rad = int(max(45, 0.9 * sw if np.isfinite(sw) else 80))
-            nx, ny = int(r["x_nariz"]), int(r["y_nariz"])
-            y0, x0 = max(ny - rad, 0), max(nx - rad, 0)
-            img[y0:ny + rad, x0:nx + rad] = cv2.GaussianBlur(img[y0:ny + rad, x0:nx + rad], (0, 0), 25)
+        img = anonymize(img, r)
         ys, xs = [], []
         for j, (a, b, c) in joints:
             p = [np.array([r[f"x_{m}"], r[f"y_{m}"]], float) for m in (a, b, c)]

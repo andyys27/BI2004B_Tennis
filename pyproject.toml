@@ -23,6 +23,7 @@ dev = ["pytest"]
 
 [project.scripts]
 saque = "saque.cli:main"
+saque-web = "saque_web.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
