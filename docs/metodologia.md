@@ -140,6 +140,15 @@ cada hueco** porque los bordes del filtro y de la derivada producían picos espu
 ### 4.5 Variables (`views.<vista>.segments/joints/linear`)
 - Ángulo absoluto de segmento `atan2(Δy, Δx)` (desenvuelto por tramos), y ángulo interior y con signo
   de articulación. ω y α en rad/s y rad/s². Posición, velocidad y aceleración lineal por marcador.
+- **Ángulos anatómicos** (`theta_anat_*`, bloque `anatomical`): 0° = posición neutra y el signo se
+  refiere a la persona; «adelante» = hacia donde apunta el pie (tobillo → punta). Rodilla y cadera
+  llevan signo (+ flexión, − extensión). Tobillo = 90° − ángulo interior (+ dorsiflexión), con el cero
+  en la postura de inicio de cada saque. Codo = 180° − ángulo interior, sin signo. Hombro = elevación
+  brazo-tronco, sin signo. Tronco: respecto a la vertical, + adelante. El ángulo interior se conserva,
+  pero no distingue flexión de extensión (180° es un pliegue).
+- **Confianza** (`estampa_*`, columna `confianza` de `posturas.csv`): alta si los tres marcadores del
+  ángulo tienen estampa; baja si alguno es el landmark de MediaPipe más un desfase fijo. En el aire,
+  el desfase real entre estampa y landmark varía ±45 px y la rodilla aparece doblada ±20°.
 - **Posterior (sagital aproximado):** tronco, brazo, antebrazo, muslo, pierna y pie, con ángulos de
   hombro (elevación brazo-tronco), codo, cadera, rodilla y tobillo.
 - **Lateral (frontal):** líneas de hombros y de caderas, tronco, brazo y antebrazo, con codo y
@@ -166,11 +175,24 @@ cada hueco** porque los bordes del filtro y de la derivada producían picos espu
 - **Vista lateral**: no detecta sus propios eventos. Usa los de la posterior trasladados con el
   desfase entre vistas, porque su rapidez de muñeca nunca baja del umbral y el inicio caía en el
   borde de la ventana.
-- **Secuencia próximo-distal** (vista posterior): pico de |ω| (o rapidez de muñeca) de muslo → tronco
-  → brazo → codo → muñeca entre el inicio y `sequence_margin_s` después del impacto. Usa `nanargmax`,
-  y una serie con menos de `sequence_min_valid_frac` (50 %) de muestras válidas se omite. Se reportan
-  el orden observado (`=` = mismo fotograma), los desfases en el orden esperado (negativo = invertido),
-  el número de inversiones y el τ de Kendall.
+- **Secuencia próximo-distal** (vista posterior): extensión de rodilla (ω interior) → rapidez lineal
+  de cadera → codo → muñeca.
+  - Se toma el máximo local más alto, con su signo (prominencia ≥ 15 % del máximo), en
+    [impacto − `sequence_pre_impact_s` (500 ms), impacto]. Un valor en el borde de la ventana no
+    cuenta como pico.
+  - Una serie con menos de `sequence_min_valid_frac` (50 %) de muestras válidas se omite.
+  - **Pico no medible** (`censurado`, `metodo = censurado_hueco` en `peaks.csv`): si el máximo está
+    pegado a un hueco y la serie sube hacia él (o baja al salir de él), el pico real puede estar en
+    el hueco. Se reporta el hueco, pero el eslabón no entra en el orden, τ ni retrasos
+    (`n_eslabones` en `sequence.csv`).
+  - **Secuencia en Kinovea** (`secuencia/secuencia_kinovea.csv`): las mismas reglas aplicadas a las
+    series de Kinovea del saque digitalizado, como referencia externa.
+  - Picos a ≤ `sequence_tie_ms` (9 ms, un fotograma) cuentan como simultáneos: no cuentan como
+    inversión ni bajan τ.
+  - Se reportan el orden observado, los desfases entre eslabones (negativo = invertido), el número
+    de inversiones, el **desfase total rodilla → muñeca** (cifra principal) y el τ de Kendall.
+  - Se usan rapideces lineales porque, en 2D, el ángulo del brazo queda mal definido cuando apunta a
+    la cámara.
 - **Picos articulares** (`stats.joint_peaks`): |ω| y |α| máximos de cada articulación entre el inicio
   y el impacto, con su tiempo respecto al impacto y la fracción de muestras válidas.
 - **Curvas θ/ω/α** (`curvas_articulares.csv`): normalizadas de 0 a 100 % (inicio → impacto). Incluyen
@@ -230,10 +252,35 @@ son válidas, el pico de ese saque se excluye. El valor original se conserva en 
 | Palancas | Distancia horizontal de cada articulación a la vertical por el CoM; momento estático = m·g·brazo | Cualitativo: sin fuerzas inerciales ni musculares |
 | Potencia articular | P = M·(ω_distal − ω_proximal) sobre los momentos de la dinámica inversa | Exploratoria |
 
+## Criterio de éxito: concordancia con Kinovea
+
+`analysis/validation.py`, configurado en el bloque `kinovea` de `config/pipeline.yaml`:
+- **Clips:** exportaciones de Kinovea que comparten eje de tiempo. Cada clip se alinea con el
+  video, con el desfase que maximiza la correlación de su señal `align`, dentro del saque declarado
+  (`serve`). También se reporta el saque que sugiere la correlación, como verificación.
+- **Desfase común** (`shared_offset`): las exportaciones de una vista salen del mismo video y
+  comparten origen de tiempo; se usa la mediana de los desfases de sus clips (por vista y saque). Un
+  clip alineado con una señal lenta puede quedar desplazado varios fotogramas sin que su r lo delate.
+  `desfase_propio_s` y `r_alineacion_propia` guardan la alineación individual.
+- **Comparaciones:** cada una declara magnitud (ángulo, velocidad angular, velocidad lineal), la
+  columna o cálculo de Kinovea (columna, ángulo a partir de tres posiciones, o derivada del ángulo con
+  el mismo pasa-bajas del pipeline) y la columna del pipeline (o `jacobiano:speed_J`).
+- **Error del criterio:** RMSE / pico de Kinovea en todo el clip; en variables del brazo (`arm: true`)
+  sin fotogramas con escorzo. Cumple si es ≤ el extremo superior de `referencias.error_jacobiano_meta_pct`.
+  La ventana del impacto se reporta como informativa.
+- **No cuentan:** comparaciones con `criterio: false` y clips con alineación r < `min_align_r` (0.9).
+- **Salidas:** `reports/tables/calidad/validacion_kinovea.csv` (detalle), `criterio_exito.csv` (por
+  magnitud), `resultados.json` → `criterio_exito`, y una figura por vista.
+
 ## 7. Jacobiano y dinámica inversa
 
 - **Jacobiano** `v = v_hombro + J(θ)ω` (brazo planar de 2 eslabones, vista posterior). La validación
-  frente a la derivada directa de la muñeca es casi una identidad. Lo informativo es el **CV de las
+  frente a la derivada directa de la muñeca es casi una identidad. El error (`rmse_rel_pico`,
+  `corr_speed`) se evalúa en [impacto − `jacobian_pre_impact_s` (300 ms), impacto + 50 ms]. Quedan
+  fuera los fotogramas con escorzo, donde brazo o antebrazo proyectado mide menos de
+  `jacobian_min_length_frac` (50 %) de su mediana; su fracción se reporta en `frac_escorzo_ventana`.
+  También se reportan la cobertura de la ventana (`frac_valida_ventana`) y el error sobre todo el
+  recorte (`rmse_rel_pico_completo`). Lo informativo es el **CV de las
   longitudes** (≈ 0.2–0.26), que confirma el escorzo 2D: el brazo no se mueve en el plano de la
   cámara.
 - **Dinámica inversa** (vista posterior, por saque):

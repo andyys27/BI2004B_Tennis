@@ -62,14 +62,24 @@ def write_report(ctx, figures: list[Path]) -> Path:
             lines += [f"![fases]({fig['fases']})", ""]
     if not seq.empty:
         lines += ["## 5. Secuencia próximo-distal",
-                  "Pico de |ω| (o rapidez de muñeca) de cada segmento entre el inicio y 50 ms después del "
-                  "impacto, ignorando huecos; una serie con menos del 50 % de muestras válidas en la "
-                  "ventana se omite. `orden_observado` ordena los picos en el tiempo ('=' = mismo "
-                  "fotograma). `lags_ms` son las diferencias entre picos consecutivos del orden esperado "
-                  "(negativo = invertido). τ de Kendall = 1 indica el orden esperado.",
-                  "", _md(seq, ["vista", "saque", "orden_observado", "tau_kendall", "n_invertidos",
-                                "lags_ms", "nota"]), ""]
-        for k in ("secuencia_resumen", "secuencia_cinematica"):
+                  "Máximo local principal, con signo, de la extensión de rodilla (ω) y de la rapidez "
+                  "lineal de cadera, codo y muñeca en los 500 ms previos al impacto (excluye el "
+                  "lanzamiento y el seguimiento). `orden_observado` ordena los picos en el tiempo "
+                  "('=' = a ≤ 1 fotograma). `lags_ms` son las diferencias entre picos consecutivos del "
+                  "orden esperado (negativo = invertido). `desfase_total_ms` = muñeca − rodilla: cifra "
+                  "principal. τ de Kendall = 1 indica el orden esperado (los empates no penalizan).",
+                  "`retraso_codo_ms` = pico del codo − media de rodilla y cadera (+ = el codo espera a "
+                  "las piernas). Un pico pegado a un hueco de datos, con la serie subiendo hacia él, es "
+                  "**no medible** (el pico real puede estar dentro del hueco): no entra en el orden, τ ni "
+                  "retrasos, y `n_eslabones` lo refleja (τ con 3 eslabones no es comparable con uno de 4).",
+                  "", _md(seq, ["vista", "saque", "orden_observado", "desfase_total_ms", "retraso_codo_ms",
+                                "tau_kendall", "n_eslabones",
+                                "n_invertidos", "lags_ms", "nota"]), ""]
+        sk = _read(ctx.paths.table("secuencia_kinovea"))
+        if not sk.empty:
+            lines += ["Misma secuencia medida en Kinovea (saque digitalizado, mismas reglas; referencia "
+                      "externa):", "", _md(sk, floatfmt=".0f"), ""]
+        for k in ("secuencia_resumen", "secuencia_cinematica", "secuencia_codo"):
             if k in fig:
                 lines += [f"![{k}]({fig[k]})", ""]
     if "curvas_por_saque" in fig:
@@ -77,7 +87,7 @@ def write_report(ctx, figures: list[Path]) -> Path:
     jp = _read(ctx.paths.table("picos_articulares"))
     if "cinematica_articular" in fig or not jp.empty:
         lines += [f"## 6b. Cinemática angular θ, ω, α por articulación (vista {ctx.cfg['fatigue']['view']}, plano sagital)",
-                  "Ángulos interiores (180° = articulación extendida), normalizados de inicio a impacto. "
+                  "Ángulos anatómicos (0° = posición neutra; + flexión), normalizados de inicio a impacto. "
                   "La banda gris es la media ± DE de los 5 saques. α es la segunda derivada del ángulo "
                   "filtrado y es la magnitud más ruidosa.", ""]
         for k in ("cinematica_articular", "flexion_rodilla_codo"):
@@ -132,10 +142,32 @@ def write_report(ctx, figures: list[Path]) -> Path:
     ]
     if "fatiga_tendencias" in fig:
         lines += [f"![fatiga]({fig['fatiga_tendencias']})", ""]
+    kv, ce = _read(ctx.paths.table("validacion_kinovea")), _read(ctx.paths.table("criterio_exito"))
+    if not ce.empty:
+        lines += ["## Criterio de éxito: concordancia con Kinovea",
+                  "Error = RMSE / pico de Kinovea en todo el clip validado (en variables del brazo, sin los "
+                  "fotogramas con escorzo). Cumple si es ≤ el extremo superior de la meta. Kinovea es la "
+                  "digitalización manual del mismo video: mide concordancia, no exactitud absoluta.",
+                  "", _md(ce, ["magnitud", "unidad", "n_variables", "error_mediana_pct", "error_max_pct",
+                               "r_mediana", "n_cumplen", "meta_pct", "cumple"]), "",
+                  "Detalle (ventana del criterio):", "",
+                  _md(kv[kv["ventana"] == "criterio"],
+                      ["vista", "saque", "variable", "magnitud", "n", "r", "rmse", "sesgo", "unidad",
+                       "pct_pico", "cumple", "cuenta_para_criterio", "r_alineacion", "nota"]), ""]
+        for k in sorted(k for k in fig if k.startswith("validacion_kinovea")):
+            lines += [f"![{k}]({fig[k]})", ""]
     if not jac.empty:
         lines += ["## 8. Jacobiano v = J(θ)ω",
                   _md(jac, ["vista", "saque", "L_brazo", "cv_brazo", "L_antebrazo", "cv_antebrazo",
-                            "rmse_rel_pico", "corr_speed", "pico_speed_directa"]), ""]
+                            "rmse_rel_pico", "rmse_vec_rel_pico", "err_direccion_mediana_deg",
+                            "corr_speed", "frac_valida_ventana", "frac_escorzo_ventana",
+                            "rmse_rel_pico_completo", "pico_speed_directa"]),
+                  "", "`rmse_rel_pico` compara la rapidez |v| (magnitud de la velocidad) de la muñeca; "
+                  "`rmse_vec_rel_pico`, el vector completo, y `err_direccion_mediana_deg`, el ángulo "
+                  "entre ambos. Se evalúan en [impacto − 300 ms, impacto + 50 ms], "
+                  "sin los fotogramas con escorzo (brazo o antebrazo proyectado < 50 % de su longitud; "
+                  "fracción en `frac_escorzo_ventana`), donde el modelo planar rígido no aplica; "
+                  "`rmse_rel_pico_completo` usa todo el recorte (diluido por la quietud previa).", ""]
     for k, v in fig.items():
         if k.startswith(("jacobiano_", "dinamica_inversa_")) and k != "dinamica_inversa_picos":
             lines += [f"![{k}]({v})", ""]
@@ -148,6 +180,8 @@ def write_report(ctx, figures: list[Path]) -> Path:
                   "2D la altura de los pies no es fiable.", "",
                   _md(body, ["vista", "saque", "altura_contacto_m", "elevacion_max_com_m",
                              "vy_max_com_m_s", "grf_pico_bw", "impulso_neto_Ns", "v_por_impulso_m_s",
+                             "extension_rodilla_empuje_deg", "flexion_rodilla_fin_estampa_deg",
+                             "t_fin_estampa_rodilla_ms",
                              "separacion_tobillos_inicio_m", "separacion_tobillos_carga_m",
                              "desplazamiento_x_com_m"]), ""]
         for k in ("com_fuerza_suelo", "trayectorias"):
@@ -155,9 +189,30 @@ def write_report(ctx, figures: list[Path]) -> Path:
                 lines += [f"![{k}]({fig[k]})", ""]
     if not post.empty:
         th = post[post["variable"].str.startswith("theta")]
-        tab = th.pivot_table(index=["vista", "variable"], columns="evento", values="valor",
-                             aggfunc="mean").reset_index()
-        lines += ["## 10. Ángulos en los eventos (media de los saques, °)", _md(tab, floatfmt=".0f"), ""]
+        anat = th[th["variable"].str.startswith("theta_anat_")]
+        lines += ["## 10. Ángulos en los eventos (media de los saques, °)"]
+        if not anat.empty:
+            g = anat.assign(baja=anat["confianza"].eq("baja")) if "confianza" in anat else anat.assign(baja=False)
+            tab = (g.groupby(["vista", "variable", "evento"])
+                   .agg(media=("valor", "mean"), de=("valor", "std"), n_baja=("baja", "sum"),
+                        n=("valor", "size"))
+                   .reset_index())
+            tab["valor"] = [f"{m:.0f} ± {d:.0f}" + (f" ({int(b)}/{n} baja)" if b else "")
+                            for m, d, b, n in zip(tab["media"], tab["de"].fillna(0), tab["n_baja"], tab["n"])]
+            wide = tab.pivot(index=["vista", "variable"], columns="evento", values="valor").reset_index()
+            order = [e for e in ctx.cfg["body"]["posture_events"] if e in wide]
+            lines += ["Convención anatómica (`theta_anat_*`): 0 = posición neutra; rodilla, codo y cadera "
+                      "+ = flexión, − = extensión; tobillo + = dorsiflexión respecto a la postura de inicio; "
+                      "tronco respecto a la vertical, + hacia adelante (hacia donde apunta el pie); hombro "
+                      "= elevación brazo-tronco. Codo y hombro sin signo: en 2D el plano del brazo gira con "
+                      "la rotación del húmero. «baja» = saques donde algún marcador del ángulo no tenía "
+                      "estampa (landmark de MediaPipe + desfase fijo): en el aire, cerca del impacto, la "
+                      "rodilla y la cadera de MediaPipe se doblan ±20° y no son medibles.", "",
+                      _md(wide[["vista", "variable"] + order]), ""]
+        tab = th[~th["variable"].str.startswith("theta_anat_")].pivot_table(
+            index=["vista", "variable"], columns="evento", values="valor", aggfunc="mean").reset_index()
+        lines += ["Ángulo interior entre segmentos (180° = recto; no distingue flexión de extensión) e "
+                  "inclinaciones:", "", _md(tab, floatfmt=".0f"), ""]
         for k in sorted(k for k in fig if k.startswith(("posturas_", "plano_frontal_"))):
             if k in fig:
                 lines += [f"![{k}]({fig[k]})", ""]
@@ -170,7 +225,8 @@ def write_report(ctx, figures: list[Path]) -> Path:
                                      diferencia=r["media"] - r["ref"],
                                      diferencia_en_de=(r["media"] - r["ref"]) / r["ref_de"]) for r in rows])
             lines += ["## 10b. Comparación con la literatura",
-                      f"Flexión = 180° − ángulo interior. Referencia: {refs.get('fuente', '')} (media ± DE).",
+                      f"Flexión anatómica (0 = extendido), solo saques con confianza alta. Referencia: "
+                      f"{refs.get('fuente', '')} (media ± DE).",
                       "", _md(cmp, floatfmt=".1f"), ""]
             if "comparacion_literatura" in fig:
                 lines += [f"![comparacion_literatura]({fig['comparacion_literatura']})", ""]
