@@ -46,3 +46,6 @@ REFERENCIAS = {
     "flexion_max_rodilla_deg": (64.5, 9.7),
     "flexion_codo_impacto_deg": (30.1, 15.9),
 }
+
+# Curvas que se devuelven para graficar en la página (s respecto al impacto).
+CURVAS = {"desde_s": -1.5, "hasta_s": 0.1}   # después, en el aire, MediaPipe deforma las piernas
