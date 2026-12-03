@@ -6,6 +6,7 @@ Si se marcó el fotograma de contacto en el video, pasarlo en `manual={"impacto"
 from __future__ import annotations
 import numpy as np
 import pandas as pd
+from scipy.signal import find_peaks
 from scipy.stats import kendalltau
 
 Series = tuple  # (t, y)
@@ -155,11 +156,18 @@ def time_normalize(t, y, t0: float, t1: float, n: int = 101) -> np.ndarray:
 
 
 def peak_times(series: dict[str, Series], window: tuple[float, float], use_abs: bool = True,
-               min_valid_frac: float = 0.0) -> dict:
+               min_valid_frac: float = 0.0, local: bool = False,
+               prominence_frac: float = 0.15) -> dict:
     """Tiempo y amplitud del pico de cada serie dentro de `window` (ignora huecos NaN).
 
     `frac_valida` es la fracción de muestras finitas en la ventana; si es menor que
     `min_valid_frac` la serie se omite (pico poco fiable).
+    `local=True`: se toma el máximo local más alto (prominencia >= `prominence_frac` × |máx|), no el
+    máximo de la ventana: un valor en el borde (la serie sigue subiendo fuera de ella) no es un pico.
+    Si no hay máximo local se usa el máximo global y `metodo` lo indica.
+    Pico censurado (`censurado=True`, `metodo="censurado_hueco"`): el máximo está pegado a un hueco y
+    la serie sube hacia él (o baja al salir de él); el pico real puede estar dentro del hueco, así que
+    su tiempo no es medible. `hueco` = (t inicio, t fin) de ese hueco.
     """
     out = {}
     for label, (t, y) in series.items():
@@ -172,9 +180,37 @@ def peak_times(series: dict[str, Series], window: tuple[float, float], use_abs: 
         frac = float(ok.mean())
         if not ok.any() or frac < min_valid_frac:
             continue
-        i = int(np.nanargmax(yy))
-        out[label] = dict(t=float(t[m][i]), amp=float(yy[i]), frac_valida=frac)
+        i, metodo = int(np.nanargmax(yy)), "max_global"
+        if local:
+            filled = np.where(ok, yy, np.nanmin(yy))           # los huecos no crean máximos
+            pk, _ = find_peaks(filled, prominence=prominence_frac * np.nanmax(np.abs(yy)))
+            pk = pk[ok[pk]]
+            if len(pk):
+                i, metodo = int(pk[np.argmax(filled[pk])]), "max_local"
+        tw = t[m]
+        gap = _adjacent_gap(yy, ok, i)
+        rec = dict(t=float(tw[i]), amp=float(yy[i]), frac_valida=frac, metodo=metodo, censurado=False)
+        if gap is not None:
+            rec.update(metodo="censurado_hueco", censurado=True, hueco=(float(tw[gap[0]]), float(tw[gap[1]])))
+        out[label] = rec
     return out
+
+
+def _adjacent_gap(y: np.ndarray, ok: np.ndarray, i: int) -> tuple[int, int] | None:
+    """Índices (inicio, fin) del hueco junto a `i` si el máximo en `i` puede estar truncado por él."""
+    n = len(y)
+
+    def run(j, step):
+        k = j
+        while 0 <= k + step < n and not ok[k + step]:
+            k += step
+        return k
+
+    if i + 1 < n and not ok[i + 1] and (i == 0 or not ok[i - 1] or y[i] >= y[i - 1]):
+        return i + 1, run(i + 1, 1)             # sube hasta el hueco
+    if i - 1 >= 0 and not ok[i - 1] and (i + 1 >= n or not ok[i + 1] or y[i] >= y[i + 1]):
+        return run(i - 1, -1), i - 1            # baja al salir del hueco
+    return None
 
 
 def observed_order(peaks: dict, labels: list[str], tie_ms: float = 1e-6) -> str:
@@ -187,22 +223,35 @@ def observed_order(peaks: dict, labels: list[str], tie_ms: float = 1e-6) -> str:
     return "".join(out)
 
 
-def sequence_metrics(peaks: dict, order: list[str], tie_ms: float = 1e-6) -> dict:
-    """Orden observado, lags entre picos consecutivos del orden esperado (ms; negativo = invertido)
-    y τ de Kendall frente al orden esperado (1 = orden perfecto, −1 = invertido).
+def _tie_ranks(times: list[float], tie_ms: float) -> list[int]:
+    """Rango temporal donde picos separados por <= tie_ms (encadenados) comparten rango."""
+    idx = sorted(range(len(times)), key=lambda i: times[i])
+    ranks, r = [0] * len(times), 0
+    for a, b in zip(idx, idx[1:]):
+        r += 1000 * (times[b] - times[a]) > tie_ms
+        ranks[b] = r
+    return ranks
 
-    No se calculan razones de amplitud: las series tienen unidades distintas (rad/s vs m/s).
+
+def sequence_metrics(peaks: dict, order: list[str], tie_ms: float = 1e-6) -> dict:
+    """Orden observado, lags entre picos consecutivos del orden esperado (ms; negativo = invertido),
+    τ de Kendall frente al orden esperado (1 = orden perfecto, −1 = invertido) y desfase total
+    (último − primer eslabón del orden esperado, ms).
+
+    Picos a <= `tie_ms` (p. ej. un fotograma) cuentan como simultáneos: ni invierten el orden ni
+    penalizan τ. No se calculan razones de amplitud (unidades distintas: rad/s vs m/s).
     """
     labels = [l for l in order if l in peaks]
     if len(labels) < 2:
         return dict(labels=labels, observed="", lags_ms=[], tau=None, n_invertidos=None,
-                    nota="se requieren >=2 series con pico")
+                    desfase_total_ms=None, nota="se requieren >=2 series con pico")
     times = [peaks[l]["t"] for l in labels]
     lags = [1000 * (times[i + 1] - times[i]) for i in range(len(times) - 1)]
-    if len(set(times)) == 1:
+    ranks = _tie_ranks(times, tie_ms)
+    if len(set(ranks)) == 1:
         tau = float("nan")
     elif len(times) >= 3:
-        tau = float(kendalltau(np.arange(len(times)), times)[0])
+        tau = float(kendalltau(np.arange(len(times)), ranks)[0])
     else:
         tau = 1.0 if lags[0] > 0 else -1.0
     notas = []
@@ -211,5 +260,8 @@ def sequence_metrics(peaks: dict, order: list[str], tie_ms: float = 1e-6) -> dic
     ties = sum(abs(x) <= tie_ms for x in lags)
     if ties:
         notas.append(f"{ties} pico(s) simultáneo(s)")
+    total = (1000 * (peaks[order[-1]]["t"] - peaks[order[0]]["t"])
+             if order[0] in peaks and order[-1] in peaks else float("nan"))
     return dict(labels=labels, observed=observed_order(peaks, labels, tie_ms), lags_ms=lags, tau=tau,
-                n_invertidos=int(sum(x < -tie_ms for x in lags)), nota="; ".join(notas))
+                n_invertidos=int(sum(x < -tie_ms for x in lags)), desfase_total_ms=total,
+                nota="; ".join(notas))

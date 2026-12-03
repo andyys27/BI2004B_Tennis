@@ -57,14 +57,15 @@ El punto de entrada es **`reports/resultados.json`**:
 | `resumen` | por métrica: `media`, `de`, `n`, `unidad`, `descripcion` |
 | `saques[]` | por saque: `t_impacto_s`, `fases_ms`, `metricas` (mismas claves que `resumen`) |
 | `literatura` | comparación con la referencia (`fuente`, y por métrica: jugadora, referencia, diferencia en ° y en DE) |
-| `criterio_exito` | error del Jacobiano frente a la meta del proyecto y si se cumple |
+| `criterio_exito` | error de cada medición automática frente a Kinovea (RMSE/pico, sin escorzo) contra la meta del proyecto, más el error interno de J(θ)ω |
 | `advertencias` | avisos de la corrida (calibración, detección, sincronización) |
 | `tablas`, `figuras` | `{tema: [rutas relativas a reports/]}` |
 | `series` | rutas de los parquet con las series temporales completas por vista |
 
-Métricas: flexión máxima de rodilla, flexión de codo y de rodilla en el impacto, rapidez pico de la
-muñeca, pico de ω del codo, τ próximo-distal, error del Jacobiano, elevación del CoM y pico de GRF
-estimada. Los valores faltantes se exportan como `null`.
+Métricas: flexión máxima de rodilla y flexión de codo en el impacto (ángulos anatómicos, 0° =
+extendido), extensión de rodilla en el empuje, extensión de cadera e inclinación del tronco en el
+impacto, rapidez pico de la muñeca, ω de extensión de rodilla, desfase rodilla → muñeca y τ
+próximo-distal, error del Jacobiano, elevación del CoM y pico de GRF estimada. Los valores faltantes se exportan como `null`.
 
 ## Documentación
 

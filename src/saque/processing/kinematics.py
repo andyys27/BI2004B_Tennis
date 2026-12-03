@@ -3,6 +3,13 @@
 Convención: ángulo absoluto = atan2(dy, dx) del vector proximal→distal respecto a la horizontal,
 con y hacia arriba (las coordenadas calibradas ya vienen así; flip_y solo para datos con y hacia abajo).
 Todas las unidades angulares salen en rad, rad/s y rad/s².
+
+Tres familias de ángulos:
+  theta_seg_*       segmento respecto a la horizontal de la cámara (para el Jacobiano).
+  theta_interior_*  ángulo entre los dos segmentos de una articulación, [0, π]. No depende de la
+                    cámara, pero no distingue flexión de extensión (180° es un pliegue).
+  theta_anat_*      convención anatómica, 0 = posición neutra y signo referido a la persona
+                    (flexión +, extensión −). Ver `anatomical_angle`.
 """
 from __future__ import annotations
 import numpy as np
@@ -109,4 +116,78 @@ def compute_kinematics(df: pd.DataFrame, fs: float, segments: dict | None = None
         out[f"ax_{m}"] = trim_edges(derivative(vx, fs), vx)
         out[f"ay_{m}"] = trim_edges(derivative(vy, fs), vy)
     out.attrs["coord_unit"] = df.attrs.get("coord_unit")
+    return out
+
+
+# ------------------------------------------------------------------ ángulos anatómicos
+ANAT_TYPES = ("flexion", "flexion_abs", "elevation", "dorsiflexion", "inclination")
+
+
+def forward_sign(df: pd.DataFrame, rear: str, front: str, flip_y=False) -> float:
+    """+1 si la persona mira hacia +x (de `rear` a `front`, p. ej. tobillo -> punta), −1 si mira a −x."""
+    xr, _ = _xy(df, rear, flip_y)
+    xf, _ = _xy(df, front, flip_y)
+    s = np.sign(np.nanmedian(xf - xr))
+    return float(s) if s != 0 else 1.0
+
+
+def anatomical_angle(df: pd.DataFrame, kind: str, markers: list[str], face: float,
+                     sign: float = 1.0, flip_y=False) -> np.ndarray:
+    """Ángulo referido al cuerpo (rad), 0 = posición anatómica neutra.
+
+    kind:
+      flexion       articulación [p, j, d] con signo: ángulo del segmento distal respecto a la
+                    prolongación del proximal; `sign` fija qué lado es flexión (rodilla −1, cadera +1
+                    con la persona mirando hacia +x; `face` lo invierte si mira hacia −x).
+                    + flexión, − extensión/hiperextensión. Solo en el plano de la articulación
+                    (sagital), donde el lado tiene sentido anatómico.
+      flexion_abs   π − ángulo interior (sin signo): codo. En 2D el plano del codo gira con la rotación
+                    del húmero y el lado de la flexión proyectada no es anatómico.
+      elevation     ángulo interior (sin signo): hombro, brazo respecto al tronco.
+      dorsiflexion  π/2 − ángulo interior [rodilla, tobillo, punta]: + dorsiflexión, − flexión plantar.
+                    El cero depende de dónde están las estampas (ver `zero_at` en la configuración).
+      inclination   segmento [p, d] respecto a la vertical, + hacia adelante (hacia donde mira).
+    """
+    if kind == "inclination":
+        v = segment_vector(df, markers[0], markers[1], flip_y)
+        return face * np.arctan2(v[:, 0], v[:, 1])
+    p, j, d = markers
+    if kind == "flexion":
+        a = segment_vector(df, p, j, flip_y)       # proximal -> articulación (prolongación)
+        b = segment_vector(df, j, d, flip_y)       # articulación -> distal
+        cross = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+        return sign * face * np.arctan2(cross, (a * b).sum(axis=1))
+    inner = interior_angle(segment_vector(df, j, p, flip_y), segment_vector(df, j, d, flip_y))
+    if kind == "flexion_abs":
+        return np.pi - inner
+    if kind == "elevation":
+        return inner
+    if kind == "dorsiflexion":
+        return np.pi / 2 - inner
+    raise ValueError(f"tipo de ángulo anatómico desconocido: {kind} (válidos: {ANAT_TYPES})")
+
+
+def anatomical_kinematics(df: pd.DataFrame, fs: float, spec: dict, joints: dict | None = None,
+                          segments: dict | None = None, sources: pd.DataFrame | None = None,
+                          flip_y=False) -> pd.DataFrame:
+    """theta/omega/alpha_anat_<nombre> (rad) y estampa_<nombre> (1 = todos sus marcadores con estampa).
+
+    spec = {"forward": [tobillo, punta], "angles": {nombre: {type, joint|segment, sign}}}.
+    `sources`: columnas src_<marcador> de la fusión ("estampita", "pose", "hueco"). Sin estampa el
+    marcador es el landmark de MediaPipe + un desfase fijo: confianza baja.
+    """
+    out = pd.DataFrame(index=df.index)
+    face = forward_sign(df, *spec["forward"], flip_y=flip_y)
+    out.attrs["forward_sign"] = face
+    for name, a in spec.get("angles", {}).items():
+        if "segment" in a:
+            mk = list((segments or {})[a["segment"]])
+        else:
+            mk = list((joints or {})[a.get("joint", name)])
+        th = anatomical_angle(df, a["type"], mk, face, a.get("sign", 1.0), flip_y)
+        w, al = angular_derivatives(th, fs)
+        out[f"theta_anat_{name}"], out[f"omega_anat_{name}"], out[f"alpha_anat_{name}"] = th, w, al
+        if sources is not None and all(f"src_{m}" in sources for m in mk):
+            ok = np.all([sources[f"src_{m}"].to_numpy() == "estampita" for m in mk], axis=0)
+            out[f"estampa_{name}"] = np.where(np.isfinite(th), ok.astype(float), np.nan)
     return out

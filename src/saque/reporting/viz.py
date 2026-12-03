@@ -295,6 +295,13 @@ NICE = {"theta_interior_hombro": "hombro (brazo-tronco)", "theta_interior_codo":
         "theta_incl_linea_caderas": "inclinación línea caderas",
         "theta_sep_hombros_caderas": "hombros − caderas",
         "theta_interior_rodilla_izq": "rodilla izq."}
+# Convención anatómica (0 = neutro): el nombre dice qué significa el signo.
+NICE_ANAT = {"theta_anat_rodilla": "rodilla: flexión (+)",
+             "theta_anat_cadera": "cadera: flexión (+) / extensión (−)",
+             "theta_anat_tobillo": "tobillo: dorsiflexión (+) / plantar (−)\nrespecto al inicio",
+             "theta_anat_codo": "codo: flexión (0 = extendido)",
+             "theta_anat_hombro": "hombro: elevación brazo-tronco",
+             "theta_anat_tronco": "tronco: inclinación (+ adelante)"}
 
 
 def _serve_windows(kin: pd.DataFrame, serves: pd.DataFrame, pre=1.6, post=0.8):
@@ -336,7 +343,12 @@ def plot_com_grf(kin_by_view: dict[str, pd.DataFrame], serves: pd.DataFrame, pat
 def plot_postures(posturas: pd.DataFrame, view: str, path: Path) -> Path:
     """Ángulo de cada articulación en cada evento, un trazo por saque."""
     d = posturas[(posturas["vista"] == view) & posturas["variable"].str.startswith("theta")]
-    variables = [v for v in NICE if v in set(d["variable"])]
+    names = dict(NICE)
+    if d["variable"].str.startswith("theta_anat_").any():
+        # Con convención anatómica: esos ángulos sustituyen al interior y a la inclinación del tronco.
+        names = {**NICE_ANAT, **{k: v for k, v in NICE.items()
+                                 if k.startswith(("theta_incl_linea", "theta_sep_", "theta_interior_rodilla_izq"))}}
+    variables = [v for v in names if v in set(d["variable"])]
     events = [e for e in EVENT_LABELS if e in set(d["evento"])]
     ncol = 3
     nrow = int(np.ceil(len(variables) / ncol))
@@ -349,14 +361,23 @@ def plot_postures(posturas: pd.DataFrame, view: str, path: Path) -> Path:
             gs = g[g["saque"] == s].set_index("evento").reindex(events)
             ax.plot(range(len(events)), gs["valor"], color=colors[s], marker="o", ms=5,
                     markeredgecolor="white", label=f"S{s}")
+            if "confianza" in gs:   # sin estampa: hueco (marcador de MediaPipe en vuelo)
+                low = (gs["confianza"] == "baja").to_numpy()
+                ax.plot(np.arange(len(events))[low], gs["valor"].to_numpy()[low], "o", ms=5,
+                        markerfacecolor="white", markeredgecolor=colors[s], zorder=3)
+        if var.startswith("theta_anat_") and var != "theta_anat_hombro":
+            ax.axhline(0, color=TEXT2, lw=0.7, ls=":")
         ax.set_xticks(range(len(events)), [EVENT_LABELS[e] for e in events], fontsize=7)
-        ax.set_title(NICE[var], loc="left")
+        ax.set_title(names[var], loc="left", fontsize=9)
         ax.set_ylabel("°")
     for ax in list(axes.flat)[len(variables):]:
         ax.set_visible(False)
     axes.flat[0].legend(ncol=len(serves), fontsize=7, loc="best")
     fig.suptitle(f"Vista {view}: ángulos en los eventos del saque", x=0.02, ha="left",
                  fontweight="bold")
+    if "confianza" in d:
+        fig.text(0.02, -0.01, "Punto hueco = confianza baja: algún marcador sin estampa (landmark de "
+                 "MediaPipe), típico en el aire cerca del impacto.", fontsize=7, color=TEXT2)
     fig.tight_layout()
     return _save(fig, path)
 
@@ -509,8 +530,8 @@ def plot_phases(phases: pd.DataFrame, path: Path) -> Path:
 
 def plot_kinematic_sequence(kin_by_serve: dict[int, pd.DataFrame], impacts: dict[int, float],
                             starts: dict[int, float], sequence: dict[str, str], peaks: pd.DataFrame,
-                            path: Path) -> Path:
-    """Secuencia cinemática: |ω| (o rapidez) normalizada a su pico, un panel por saque.
+                            path: Path, signed: bool = False) -> Path:
+    """Secuencia cinemática: ω (o rapidez) normalizada a su pico, un panel por saque.
 
     Cada serie se divide entre su máximo en la ventana para comparar el *momento* de los picos;
     los puntos marcan el pico usado en la tabla de secuencia.
@@ -526,18 +547,28 @@ def plot_kinematic_sequence(kin_by_serve: dict[int, pd.DataFrame], impacts: dict
         for lab, col in sequence.items():
             if col not in k:
                 continue
-            y = np.abs(k.loc[m, col].to_numpy(float))
+            y = k.loc[m, col].to_numpy(float)
+            y = y if signed else np.abs(y)
             if not np.isfinite(y).any():
                 continue
-            ax.plot(t, y / np.nanmax(y), color=colors[lab], lw=1.6, label=lab)
+            yn = y / np.nanmax(np.abs(y))
+            ax.plot(t, yn, color=colors[lab], lw=1.6, label=lab)
             pk = peaks[(peaks["saque"] == s) & (peaks["serie"] == lab)]
-            if len(pk):
+            if len(pk) and bool(pk.get("censurado", pd.Series([False])).iloc[0]):
+                # Pico pegado a un hueco: su tiempo no es medible; se sombrea el hueco.
+                a0, a1 = pk["hueco_ini_ms"].iloc[0], pk["hueco_fin_ms"].iloc[0]
+                ax.axvspan(a0, a1, color=colors[lab], alpha=0.15, lw=0)
+                ax.text((a0 + a1) / 2, 0.06, f"{lab}: hueco,\npico no medible", ha="center",
+                        fontsize=6.5, color=colors[lab])
+            elif len(pk):
                 tp = pk["t_rel_impacto_ms"].iloc[0]
-                ax.plot([tp], [1.0], "o", color=colors[lab], ms=8, markeredgecolor="white",
+                ok = np.isfinite(yn)
+                yp = np.interp(tp, t.to_numpy()[ok], yn[ok])   # sobre la curva (la normalización usa
+                ax.plot([tp], [yp], "o", color=colors[lab], ms=8, markeredgecolor="white",  # otra ventana)
                         markeredgewidth=2)
         ax.axvline(0, color=TEXT, lw=0.8, ls="--")
-        ax.set_ylim(0, 1.12)
-        ax.set_ylabel(f"S{s}\n|·| / pico")
+        ax.set_ylim(-0.6 if signed else 0, 1.12)
+        ax.set_ylabel(f"S{s}\n" + ("· / pico" if signed else "|·| / pico"))
     axes[0, 0].legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=len(labels))
     axes[-1, 0].set_xlabel("ms respecto al impacto (línea discontinua)")
     fig.suptitle("Secuencia cinemática próximo-distal (plano sagital)", x=0.02, ha="left",
@@ -575,7 +606,9 @@ def plot_joint_kinematics(curves: pd.DataFrame, bands: pd.DataFrame, path: Path)
     for ax in axes[-1]:
         ax.set_xlabel("% inicio → impacto")
     axes[0, 0].legend(ncol=3, fontsize=7, loc="best")
-    fig.suptitle("Cinemática angular por articulación (plano sagital; banda = media ± DE de 5 saques)",
+    conv = ("convención anatómica: 0 = neutro, + flexión" if "convencion" in curves
+            and (curves["convencion"] == "anatomica").all() else "ángulo interior")
+    fig.suptitle(f"Cinemática angular por articulación (plano sagital, {conv}; banda = media ± DE)",
                  x=0.02, ha="left", fontweight="bold")
     fig.tight_layout()
     return _save(fig, path)
@@ -736,7 +769,8 @@ def _basic_figures(ctx, serves: pd.DataFrame, kin: dict[str, pd.DataFrame]) -> l
         ini = e[e["evento"] == "inicio"].set_index("saque")["t"].to_dict()
         ks = {s: k for s, k in ks.items() if s in imp and s in ini}
         figs.append(plot_kinematic_sequence(ks, imp, ini, seq, peaks[peaks["vista"] == view],
-                                            ctx.paths.figure("secuencia_cinematica")))
+                                            ctx.paths.figure("secuencia_cinematica"),
+                                            signed=ctx.cfg["events"].get("sequence_signed", False)))
     jc, jb, jr = rd("curvas_articulares"), rd("variabilidad_banda"), rd("variabilidad_rmsd")
     if not jc.empty:
         figs.append(plot_joint_kinematics(jc, jb, ctx.paths.figure("cinematica_articular")))
@@ -744,16 +778,35 @@ def _basic_figures(ctx, serves: pd.DataFrame, kin: dict[str, pd.DataFrame]) -> l
     refs = ctx.cfg.get("referencias") or {}
     if not jc.empty:
         figs.append(plot_flexion_curves(jc, refs, view, ctx.paths.figure("flexion_rodilla_codo")))
+    ex = ctx.cfg["body"].get("example_serve")
+    px_path = ctx.paths.processed / view / "markers_px.parquet"
+    if ex and px_path.exists() and not ev.empty:
+        f = plot_example_frames(ctx.paths.video(view, ctx.cfg), pd.read_parquet(px_path), ev,
+                                rd("posturas"), view, int(ex), ctx.paths.figure("ejemplo_saque"))
+        if f is not None:
+            figs.append(f)
     post = rd("posturas")
     rows = reference_rows(post, view, refs) if not post.empty else []
     if rows:
         figs.append(plot_literature_comparison(rows, refs.get("fuente", "literatura"),
                                                ctx.paths.figure("comparacion_literatura")))
     seqt, fat = rd("sequence"), rd("fatiga_valores_por_saque")
-    if not seqt.empty and not fat.empty:
-        w = fat[fat["variable"] == "rapidez_pico_muneca"].set_index("saque")["valor"]
-        figs.append(plot_sequence_summary(seqt[seqt["vista"] == view], w,
+    if not seqt.empty:
+        figs.append(plot_sequence_summary(seqt[seqt["vista"] == view],
                                           ctx.paths.figure("secuencia_resumen")))
+        sk = rd("secuencia_kinovea")
+        f = plot_elbow_lag(seqt[seqt["vista"] == view], ctx.paths.figure("secuencia_codo"),
+                           sk[sk["vista"] == view] if not sk.empty else None)
+        if f is not None:
+            figs.append(f)
+    kvt = rd("validacion_kinovea")
+    for v in (ctx.cfg["views"] if not kvt.empty else []):
+        kv_path = ctx.paths.processed / v / "validacion_kinovea_series.parquet"
+        if kv_path.exists():
+            f = plot_kinovea_validation(pd.read_parquet(kv_path), kvt, v,
+                                        ctx.paths.figure(f"validacion_kinovea_{v}"))
+            if f is not None:
+                figs.append(f)
     corr = rd("correlaciones")
     if not corr.empty:
         figs.append(plot_correlations(corr, ctx.paths.figure("correlaciones")))
@@ -782,8 +835,10 @@ REF_COLOR = "#f47230"
 
 
 def plot_flexion_curves(curves: pd.DataFrame, refs: dict, view: str, path: Path) -> Path:
-    """Flexión (180° − θ interior) de rodilla y codo, inicio → impacto, con la referencia de la
-    literatura: rodilla en su máxima flexión (trofeo) y codo en el impacto (100 %)."""
+    """Flexión de rodilla y codo (0 = extendido), inicio → impacto, con la referencia de la
+    literatura: rodilla en su máxima flexión (trofeo) y codo en el impacto (100 %).
+    Curvas anatómicas (`convencion` = anatomica) tal cual; si no, flexión = 180° − θ interior."""
+    anat = "convencion" in curves and (curves["convencion"] == "anatomica").all()
     panels = [("theta_rodilla", "Rodilla", refs.get("flexion_rodilla_trofeo_deg"), "trofeo"),
               ("theta_codo", "Codo del brazo de golpeo", refs.get("flexion_codo_impacto_deg"), "impacto")]
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
@@ -792,9 +847,23 @@ def plot_flexion_curves(curves: pd.DataFrame, refs: dict, view: str, path: Path)
         if d.empty:
             ax.set_visible(False)
             continue
-        d = 180.0 - d
+        if not anat:
+            d = 180.0 - d
+        est = curves[curves["variable"] == var.replace("theta_", "estampa_")]
+        est = est.pivot(index="percent", columns="trial", values="value").reindex(d.index)
+        low = pd.DataFrame(False, index=d.index, columns=d.columns)
+        if not est.empty:
+            # Tramos sin estampa en alguno de los tres marcadores: confianza baja.
+            for col in d:
+                if col in est:
+                    low[col] = (est[col] < 0.5).to_numpy()
         for c, col in zip(serve_colors(d.shape[1]), d):
-            ax.plot(d.index, d[col], color=c, lw=0.9, alpha=0.8, label=col.replace("saque_", "S"))
+            ax.plot(d.index, d[col].where(~low[col]), color=c, lw=0.9, alpha=0.8,
+                    label=col.replace("saque_", "S"))
+            ax.plot(d.index, d[col].where(low[col] | low[col].shift(-1, fill_value=False)), color=c,
+                    lw=0.9, alpha=0.5, ls=":")
+        if low.any().any():
+            ax.plot([], [], color=TEXT2, ls=":", lw=1, label="sin estampa (baja confianza)")
         m, s = d.mean(axis=1), d.std(axis=1)
         ax.fill_between(d.index, m - s, m + s, color=TEXT2, alpha=0.15, lw=0)
         ax.plot(d.index, m, color=TEXT, lw=2.2, label="media ± DE")
@@ -806,6 +875,159 @@ def plot_flexion_curves(curves: pd.DataFrame, refs: dict, view: str, path: Path)
         ax.set_xlabel("% del gesto (inicio → impacto)")
         ax.set_ylabel("flexión (°)")
         ax.legend(fontsize=7, ncol=2, loc="upper left")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_kinovea_validation(series: pd.DataFrame, table: pd.DataFrame, view: str, path: Path) -> Path | None:
+    """Pipeline (automático) vs Kinovea (manual), un panel por comparación de la vista. Sombreado =
+    escorzo del brazo (excluido del criterio). El título dice el error del criterio y si cumple."""
+    t = table[(table["vista"] == view) & (table["ventana"] == "criterio")]
+    keys = [k for k in dict.fromkeys(series["serie"]) if k.startswith(view)]
+    if not keys:
+        return None
+    nc = 3
+    nr = int(np.ceil(len(keys) / nc))
+    fig, axes = plt.subplots(nr, nc, figsize=(4.6 * nc, 2.6 * nr), squeeze=False)
+    for ax, k in zip(axes.flat, keys):
+        d = series[series["serie"] == k].sort_values("t_rel_ms")
+        ax.plot(d["t_rel_ms"], d["kinovea"], color=REF_COLOR, lw=1.8, label="Kinovea")
+        ax.plot(d["t_rel_ms"], d["pipeline"], color=SERIES[0], lw=1.3, label="pipeline")
+        esc = d["escorzo"].to_numpy(bool)
+        if esc.any():
+            ax.fill_between(d["t_rel_ms"], 0, 1, where=esc, transform=ax.get_xaxis_transform(),
+                            color=TEXT2, alpha=0.18, lw=0)
+        ax.axvline(0, color=TEXT, lw=0.7, ls="--")
+        _, name, mag = k.split(" · ")
+        r = t[(t["variable"] == name) & (t["magnitud"] == mag)]
+        if len(r):
+            r = r.iloc[0]
+            ok = r["cumple"] if r["cuenta_para_criterio"] else None
+            tag = "no cuenta" if ok is None else ("cumple" if ok else "NO cumple")
+            col = TEXT2 if ok is None else (SERIES[0] if ok else "#c0392b")
+            ax.set_title(f"{name} · {mag.replace('_', ' ')} ({r['unidad']})\n"
+                         f"error {r['pct_pico']:.1f} % · r = {r['r']:.2f} · {tag}", fontsize=8.5,
+                         loc="left", color=col)
+        ax.tick_params(labelsize=7)
+    for ax in list(axes.flat)[len(keys):]:
+        ax.set_visible(False)
+    axes[0, 0].legend(fontsize=7, loc="best")
+    s_ = t["saque"].dropna().unique()
+    fig.suptitle(f"Concordancia con Kinovea, vista {view} (saque {', '.join(str(int(x)) for x in s_)}); "
+                 "eje x: ms respecto al impacto; gris = escorzo (excluido)", x=0.01, ha="left",
+                 fontweight="bold", fontsize=10)
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_elbow_lag(seq: pd.DataFrame, path: Path, kinovea: pd.DataFrame | None = None) -> Path | None:
+    """Retraso del pico del codo respecto a las piernas (media de rodilla y cadera), por saque.
+    Saques con el pico del codo en un hueco: «no medible». Con `kinovea`, el mismo retraso medido
+    en Kinovea (saque digitalizado) como referencia externa."""
+    if "retraso_codo_ms" not in seq or seq.empty:
+        return None
+    d = seq.sort_values("saque")
+    x = np.arange(len(d))
+    v = d["retraso_codo_ms"].to_numpy(float)
+    fig, ax = plt.subplots(figsize=(7, 3.8))
+    ax.axhline(0, color=TEXT2, lw=1, ls="--")
+    ax.bar(x[np.isfinite(v)], v[np.isfinite(v)], width=0.55,
+           color=[SERIES[0] if t > 0 else "#b5b5b5" for t in v[np.isfinite(v)]], label="pipeline")
+    hi = np.nanmax(np.abs(np.r_[v, 40]))
+    for i, t in zip(x, v):
+        ax.text(i, (t + 3 if t >= 0 else t - 9) if np.isfinite(t) else 2,
+                f"{t:+.0f}" if np.isfinite(t) else "no medible\n(hueco)", ha="center", fontsize=8,
+                color=TEXT if np.isfinite(t) else TEXT2)
+    if kinovea is not None and not kinovea.empty and "retraso_codo_ms" in kinovea:
+        for _, r in kinovea.iterrows():
+            i = np.where(d["saque"].to_numpy() == r["saque"])[0]
+            if len(i) and np.isfinite(r["retraso_codo_ms"]):
+                ax.plot([i[0]], [r["retraso_codo_ms"]], "D", color=REF_COLOR, ms=8, zorder=3,
+                        label=f"Kinovea (S{int(r['saque'])}): {r['retraso_codo_ms']:+.0f} ms")
+    ax.set_xticks(x, [f"S{s}" for s in d["saque"]])
+    ax.set_ylim(min(-20, np.nanmin(np.r_[v, 0]) - 15), hi * 1.35)
+    ax.set_ylabel("pico del codo − pico de las piernas (ms)")
+    ax.set_title("Coordinación del codo: + = espera a las piernas (próximo-distal)", loc="left", fontsize=10)
+    ax.legend(fontsize=8, loc="lower right")
+    ax.grid(axis="x", visible=False)
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_example_frames(video: Path, markers_px: pd.DataFrame, events: pd.DataFrame,
+                        posturas: pd.DataFrame, view: str, serve: int, path: Path,
+                        side: str = "der") -> Path | None:
+    """Fotogramas reales de un saque con el ángulo interior dibujado (y su flexión = 180° − θ): rodilla en la
+    posición de trofeo; rodilla y codo en el impacto. La cara se desenfoca (privacidad).
+    Los valores son los de posturas.csv (cinemática filtrada), no los del píxel crudo.
+    """
+    import cv2
+    from ..video.reader import probe, read_frame
+    if not Path(video).is_file():
+        return None
+    e = events[(events["vista"] == view) & (events["saque"] == serve)].set_index("evento")["t"]
+    if not {"max_flex_rodilla", "impacto"} <= set(e.index):
+        return None
+    info = probe(video)
+    knee = (f"cadera_{side}", f"rodilla_{side}", f"tobillo_{side}")
+    elbow = (f"hombro_{side}", f"codo_{side}", f"muneca_{side}")
+    panels = [("max_flex_rodilla", "Posición de trofeo", [("rodilla", knee)]),
+              ("impacto", "Impacto", [("rodilla", knee), ("codo", elbow)])]
+    fig, axes = plt.subplots(1, 2, figsize=(9, 6.4))
+    for ax, (ev, title, joints) in zip(axes, panels):
+        r = markers_px.iloc[int((markers_px["time_s"] - e[ev]).abs().argmin())]
+        img = read_frame(info, int(r["frame"])).copy()
+        if np.isfinite(r.get("x_nariz", np.nan)):
+            sw = abs(r["x_hombro_der"] - r["x_hombro_izq"])
+            rad = int(max(45, 0.9 * sw if np.isfinite(sw) else 80))
+            nx, ny = int(r["x_nariz"]), int(r["y_nariz"])
+            y0, x0 = max(ny - rad, 0), max(nx - rad, 0)
+            img[y0:ny + rad, x0:nx + rad] = cv2.GaussianBlur(img[y0:ny + rad, x0:nx + rad], (0, 0), 25)
+        ys, xs = [], []
+        for j, (a, b, c) in joints:
+            p = [np.array([r[f"x_{m}"], r[f"y_{m}"]], float) for m in (a, b, c)]
+            if not all(np.isfinite(q).all() for q in p):
+                continue
+            ax.plot(*zip(*p), color="#ffd700", lw=3, solid_capstyle="round", zorder=3)
+            # Ángulo interior: entre los dos segmentos que salen de la articulación (180° = recto).
+            d1, d2 = p[0] - p[1], p[2] - p[1]
+            rr = 0.45 * min(np.linalg.norm(d1), np.linalg.norm(d2))
+            a1, a2 = np.arctan2(d1[1], d1[0]), np.arctan2(d2[1], d2[0])
+            da = (a2 - a1 + np.pi) % (2 * np.pi) - np.pi
+            arc = p[1] + rr * np.c_[np.cos(a1 + np.linspace(0, da, 40)), np.sin(a1 + np.linspace(0, da, 40))]
+            ax.fill(*np.vstack([p[1], arc]).T, color=SERIES[0], alpha=0.45, lw=0, zorder=3)
+            ax.plot(*arc.T, color="white", lw=1.5, zorder=3)
+            ax.scatter(*zip(*p), s=70, color="white", edgecolor=SERIES[0], lw=2, zorder=4)
+            sel = posturas[(posturas["vista"] == view) & (posturas["saque"] == serve)
+                           & (posturas["evento"] == ev)].set_index("variable")
+            if f"theta_interior_{j}" in sel.index:
+                th = float(sel.loc[f"theta_interior_{j}", "valor"])
+                fl = (float(sel.loc[f"theta_anat_{j}", "valor"]) if f"theta_anat_{j}" in sel.index
+                      else 180 - th)
+                conf = sel.loc[f"theta_interior_{j}"].get("confianza", "")
+                txt = f"{j}: flexión {fl:.0f}° (ángulo interior {th:.0f}°)"
+                if conf == "baja":
+                    txt += "\nconfianza baja: sin estampa, MediaPipe"
+                ax.annotate(txt, xy=p[1],
+                            xytext=(0.04, 0.06 if j == "rodilla" else 0.86), textcoords="axes fraction",
+                            color="white", fontsize=10,
+                            fontweight="bold", bbox=dict(boxstyle="round", ec="none",
+                                                         fc=TEXT2 if conf == "baja" else SERIES[0]),
+                            arrowprops=dict(arrowstyle="-", color="white", lw=1.5), zorder=5)
+        pts = [(r[f"x_{m}"], r[f"y_{m}"]) for m in ("nariz", f"muneca_{side}", f"punta_{side}",
+                                                    f"tobillo_{side}", f"cadera_{side}")]
+        pts = np.array([q for q in pts if np.isfinite(q).all()])
+        top, bot = pts[:, 1].min() - 120, pts[:, 1].max() + 60
+        h = bot - top
+        cx = np.median(pts[:, 0])
+        ax.imshow(img)
+        ax.set_xlim(cx - 0.33 * h, cx + 0.33 * h)
+        ax.set_ylim(bot, top)
+        ax.axis("off")
+        ax.set_title(f"{title}  (t = {1000 * (e[ev] - e['impacto']):.0f} ms)", fontsize=11)
+    fig.suptitle(f"Saque {serve}, vista {view} (plano sagital)\nSector azul = ángulo interior entre "
+                 "los segmentos (180° = extendido); flexión anatómica: 0° = extendido",
+                 x=0.01, ha="left", fontweight="bold")
     fig.tight_layout()
     return _save(fig, path)
 
@@ -842,23 +1064,23 @@ def plot_jacobian_error(metrics: pd.DataFrame, target: list | None, view: str, p
     fig, ax = plt.subplots(figsize=(6.5, 3.6))
     if target:
         ax.axhspan(target[0], target[1], color=REF_COLOR, alpha=0.12, lw=0)
-        ax.axhline(target[0], color=REF_COLOR, ls="--", lw=1, label=f"meta < {target[0]}–{target[1]} %")
+        ax.axhline(target[1], color=REF_COLOR, ls="--", lw=1, label=f"meta {target[0]}–{target[1]} % (límite {target[1]} %)")
     labels = [f"S{s}" for s in m["saque"]]
     bars = ax.bar(labels, e, color=serve_colors(len(e)), width=0.55)
     for b, v, r in zip(bars, e, m["corr_speed"]):
         ax.text(b.get_x() + b.get_width() / 2, v + 0.3, f"{v:.1f} %\nr={r:.2f}", ha="center", fontsize=7.5)
     ax.axhline(np.nanmean(e), color=TEXT, lw=1, label=f"media {np.nanmean(e):.1f} ± {np.nanstd(e, ddof=1):.1f} %")
     ax.set_ylim(0, max(np.nanmax(e), target[1] if target else 0) * 1.25)
-    ax.set_ylabel("RMSE / pico (%)")
-    ax.set_title(f"Error del modelo v = J(θ)·ω vs. rapidez medida (vista {view})", loc="left")
-    ax.legend(fontsize=7.5, loc="upper right")
+    ax.set_ylabel("RMSE de la rapidez |v| / pico (%)")
+    ax.set_title(f"Error de rapidez |v|: J(θ)·ω vs. muñeca medida (vista {view})", loc="left")
+    ax.legend(fontsize=7.5, loc="upper left")
     fig.tight_layout()
     return _save(fig, path)
 
 
-def plot_sequence_summary(seq: pd.DataFrame, wrist: pd.Series, path: Path) -> Path:
-    """τ de Kendall del orden próximo-distal y rapidez pico de muñeca por saque. Resaltados: saques
-    sin ninguna pareja de segmentos invertida (solo empates)."""
+def plot_sequence_summary(seq: pd.DataFrame, path: Path) -> Path:
+    """τ de Kendall del orden próximo-distal y desfase total (primer → último eslabón) por saque.
+    Resaltados: saques sin ninguna pareja de eslabones invertida (empates a ≤ 1 fotograma aparte)."""
     seq = seq.sort_values("saque")
     ok = (seq["n_invertidos"] == 0).to_numpy()
     cols = [SERIES[0] if o else "#b5b5b5" for o in ok]
@@ -866,17 +1088,23 @@ def plot_sequence_summary(seq: pd.DataFrame, wrist: pd.Series, path: Path) -> Pa
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.6))
     a1.bar(labels, seq["tau_kendall"], color=cols, width=0.55)
     a1.axhline(1, color=REF_COLOR, ls="--", lw=1)
-    a1.text(-0.4, 1.03, "orden ideal muslo → tronco → brazo → codo → muñeca (τ = 1)", color=REF_COLOR, fontsize=7.5)
-    for i, t in enumerate(seq["tau_kendall"]):
-        a1.text(i, t + (0.03 if t >= 0 else -0.1), f"{t:.2f}", ha="center", fontsize=8)
-    a1.set_ylim(min(-0.3, seq["tau_kendall"].min() - 0.15), 1.2)
+    ideal = str(seq["orden_esperado"].iloc[0]).replace(" > ", " → ").replace("muneca", "muñeca")
+    a1.text(-0.4, 1.03, f"orden ideal {ideal} (τ = 1)", color=REF_COLOR, fontsize=7.5)
+    nes = seq["n_eslabones"].to_numpy() if "n_eslabones" in seq else np.full(len(seq), 0)
+    nmax = int(np.nanmax(nes)) if len(nes) else 0
+    for i, (t, ne) in enumerate(zip(seq["tau_kendall"], nes)):
+        lab = f"{t:.2f}" + (f"\n({int(ne)} eslabones)" if ne and ne < nmax else "")
+        a1.text(i, t + (0.03 if t >= 0 else -0.1), lab, ha="center", fontsize=8)
+    a1.set_ylim(min(-0.3, seq["tau_kendall"].min() - 0.15), 1.32)
     a1.set_title("Secuencia próximo-distal (τ de Kendall)", loc="left")
-    w = wrist.reindex(seq["saque"]).to_numpy(float)
+    w = seq["desfase_total_ms"].to_numpy(float)
     a2.bar(labels, w, color=cols, width=0.55)
     a2.axhline(np.nanmean(w), color=TEXT, lw=1)
     for i, v in enumerate(w):
-        a2.text(i, v + 0.15, f"{v:.1f}", ha="center", fontsize=8)
-    a2.set_title("Rapidez pico de la muñeca (m/s)", loc="left")
+        a2.text(i, v + 2, f"{v:.0f}", ha="center", fontsize=8)
+    if np.isfinite(w).any():
+        a2.set_ylim(min(0, np.nanmin(w) * 1.2), max(1, np.nanmax(w) * 1.2))
+    a2.set_title("Desfase primer → último eslabón (ms)", loc="left")
     fig.suptitle(f"Azul: sin parejas invertidas ({int(ok.sum())} de {len(ok)} saques)", x=0.01,
                  ha="left", fontsize=9, color=TEXT2)
     fig.tight_layout()
@@ -884,15 +1112,23 @@ def plot_sequence_summary(seq: pd.DataFrame, wrist: pd.Series, path: Path) -> Pa
 
 
 def reference_rows(post: pd.DataFrame, view: str, refs: dict) -> list[dict]:
-    """Filas para la comparación con la literatura a partir de posturas.csv (θ interior -> flexión)."""
-    spec = [("Flexión máx. de rodilla\n(trofeo)", "max_flex_rodilla", "theta_interior_rodilla",
-             "flexion_rodilla_trofeo_deg"),
-            ("Flexión de codo\n(impacto)", "impacto", "theta_interior_codo", "flexion_codo_impacto_deg")]
+    """Filas para la comparación con la literatura a partir de posturas.csv.
+
+    Usa theta_anat_* (flexión, 0 = extendido) y solo los saques con confianza alta (estampas en los
+    tres marcadores); sin ángulos anatómicos, flexión = 180° − θ interior."""
+    spec = [("Flexión máx. de rodilla\n(trofeo)", "max_flex_rodilla", "rodilla", "flexion_rodilla_trofeo_deg"),
+            ("Flexión de codo\n(impacto)", "impacto", "codo", "flexion_codo_impacto_deg")]
     rows = []
-    for name, ev, var, key in spec:
+    for name, ev, j, key in spec:
         ref = refs.get(key)
-        d = post[(post["vista"] == view) & (post["evento"] == ev) & (post["variable"] == var)]["valor"]
-        d = 180.0 - d.dropna()
+        e = post[(post["vista"] == view) & (post["evento"] == ev)]
+        if f"theta_anat_{j}" in set(e["variable"]):
+            g = e[e["variable"] == f"theta_anat_{j}"]
+            if "confianza" in g:
+                g = g[g["confianza"] == "alta"]
+            d = g["valor"].dropna()
+        else:
+            d = 180.0 - e.loc[e["variable"] == f"theta_interior_{j}", "valor"].dropna()
         if ref and len(d):
             rows.append(dict(nombre=name, media=float(d.mean()), de=float(d.std()), n=int(len(d)),
                              ref=float(ref[0]), ref_de=float(ref[1])))

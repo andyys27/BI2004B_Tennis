@@ -53,7 +53,7 @@ DEFAULTS: dict = {
            "max_marker_speed_m_s": 15.0, "max_omega_rad_s": 60.0},
     "kinematics": {},
     "events": {"start_frac": 0.05, "end_frac": 0.20, "sequence_margin_s": 0.05,
-               "sequence_min_valid_frac": 0.5},
+               "sequence_min_valid_frac": 0.5, "jacobian_pre_impact_s": 0.3},
     "fatigue": {"variables": {}},
     "body": {"com_cutoff_hz": 6.0, "segments": None,
              "posture_events": ["inicio", "inicio_flexion_rodilla", "max_flex_rodilla", "impacto", "fin"],
@@ -90,10 +90,10 @@ def load_config(path=DEFAULT_CONFIG) -> dict:
 # el resto es nombre exacto. Gana el primer tema que coincide; si ninguno, "otros".
 GROUPS: dict[str, tuple[str, ...]] = {
     "calidad": ("calibracion", "calibracion_", "fuente_marcadores", "filtros", "residuos_winter",
-                "filtrado_residuos", "qc_", "advertencias"),
+                "filtrado_residuos", "qc_", "advertencias", "validacion_", "criterio_exito"),
     "saques": ("saques", "sincronizacion", "events", "phases", "fases", "deteccion_saques",
                "impactos_"),
-    "cinematica": ("curvas_", "cinematica_articular", "picos_articulares", "posturas", "posturas_",
+    "cinematica": ("curvas_", "ejemplo_saque", "cinematica_articular", "picos_articulares", "posturas", "posturas_",
                    "rom", "rango_movimiento", "plano_frontal_", "variabilidad_", "flexion_",
                    "comparacion_literatura"),
     "secuencia": ("sequence", "peaks", "secuencia_"),

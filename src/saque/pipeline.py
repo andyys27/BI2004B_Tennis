@@ -27,7 +27,7 @@ from .analysis.stats import (intertrial_variability, joint_peaks, qc_summary,
                              spearman_matrix)
 from .config import DEFAULT_CONFIG, Paths, load_config
 from .processing.filtering import butter_lp_gaps, longest_run, winter_cutoff
-from .processing.kinematics import compute_kinematics
+from .processing.kinematics import anatomical_kinematics, compute_kinematics
 from .processing.markers import (Calibration, fuse_markers, implied_height_m, mask_segment_length,
                                  mask_speed, to_metric)
 from .processing.qc import QCLog, fill_short_gaps, markers_in, mask_outliers
@@ -105,6 +105,72 @@ def _mask_implausible_omega(kin: pd.DataFrame, max_omega: float, log: QCLog, vie
     return kin
 
 
+def _zero_anatomical(k: pd.DataFrame, ev: dict, spec: dict, half_s: float = 0.05) -> None:
+    """Ángulos con `zero_at`: se restan su valor (mediana ±50 ms) en ese evento del saque."""
+    t = k["time_s"].to_numpy()
+    for name, a in (spec.get("angles") or {}).items():
+        c, e = f"theta_anat_{name}", a.get("zero_at")
+        if not e or c not in k or e not in ev:
+            continue
+        m = np.abs(t - ev[e]["t"]) <= half_s
+        ref = np.nanmedian(k.loc[m, c]) if m.any() and k.loc[m, c].notna().any() else np.nan
+        k[c] = k[c] - ref
+
+
+def _posture_confidence(post: pd.DataFrame, k: pd.DataFrame, times: dict) -> pd.DataFrame:
+    """Columna `confianza`: alta si todos los marcadores del ángulo tienen estampa en el evento;
+    baja si alguno es el landmark de MediaPipe (+ desfase fijo), que en vuelo no es fiable."""
+    if post.empty:
+        return post
+    est = values_at_events(k, times, [c for c in k if c.startswith("estampa_")], to_degrees=False)
+    lut = {(r["evento"], r["variable"].removeprefix("estampa_")): r["valor"] for _, r in est.iterrows()}
+
+    def conf(r):
+        name = r["variable"]
+        for p in ("theta_anat_", "theta_interior_"):
+            if name.startswith(p):
+                v = lut.get((r["evento"], name.removeprefix(p)))
+                return "" if v is None or not np.isfinite(v) else ("alta" if v >= 1 else "baja")
+        return ""
+    return post.assign(confianza=post.apply(conf, axis=1))
+
+
+def _knee_push(k: pd.DataFrame, ev: dict) -> dict:
+    """Extensión de rodilla en el empuje: flexión en el trofeo − flexión en el último fotograma con
+    estampa en cadera, rodilla y tobillo (tramo continuo desde el trofeo). Sustituye a la flexión
+    en el impacto: en el aire las estampas se pierden y MediaPipe dobla la rodilla ±20°."""
+    out = dict(extension_rodilla_empuje_deg=np.nan, flexion_rodilla_fin_estampa_deg=np.nan,
+               t_fin_estampa_rodilla_ms=np.nan)
+    if not {"theta_anat_rodilla", "estampa_rodilla"} <= set(k) or "max_flex_rodilla" not in ev:
+        return out
+    t = k["time_s"].to_numpy()
+    t0, t1 = ev["max_flex_rodilla"]["t"], ev["impacto"]["t"]
+    i0 = int(np.argmin(np.abs(t - t0)))
+    ok = (k["estampa_rodilla"].to_numpy() == 1) & np.isfinite(k["theta_anat_rodilla"].to_numpy())
+    if not ok[i0]:
+        return out
+    i = i0
+    while i + 1 < len(t) and t[i + 1] <= t1 and ok[i + 1]:
+        i += 1
+    th = np.degrees(k["theta_anat_rodilla"].to_numpy())
+    out.update(extension_rodilla_empuje_deg=float(th[i0] - th[i]), flexion_rodilla_fin_estampa_deg=float(th[i]),
+               t_fin_estampa_rodilla_ms=float(1000 * (t[i] - t1)))
+    return out
+
+
+def _lag_columns(peaks: dict, spec: dict) -> dict:
+    """`retraso_<eslabón>_ms` = t(eslabón) − media de t(referencias), en ms.
+
+    Positivo = el eslabón espera a sus referencias (orden próximo-distal); negativo = se adelanta.
+    """
+    out = {}
+    for lab, refs in spec.items():
+        ok = lab in peaks and all(r in peaks for r in refs)
+        out[f"retraso_{lab}_ms"] = (1000 * (peaks[lab]["t"] - np.mean([peaks[r]["t"] for r in refs]))
+                                     if ok else np.nan)
+    return out
+
+
 def process_view(ctx: Context, view: str) -> dict:
     cfg, vcfg = ctx.cfg, ctx.cfg["views"][view]
     pose = load_pose(ctx.paths.pose / f"{view}.parquet", ctx.paths.video(view, cfg))
@@ -123,6 +189,10 @@ def process_view(ctx: Context, view: str) -> dict:
     filt, frows = _filter_markers(m, fs, cfg["filter"], view, resid)
     kin = compute_kinematics(filt, fs, vcfg.get("segments"), vcfg.get("joints"),
                              vcfg.get("linear"))
+    if vcfg.get("anatomical"):
+        anat = anatomical_kinematics(filt, fs, vcfg["anatomical"], vcfg.get("joints"),
+                                     vcfg.get("segments"), sources=px)
+        kin = pd.concat([kin, anat], axis=1)
     kin = _mask_implausible_omega(kin, cfg["qc"]["max_omega_rad_s"], ctx.log, view)
     kin = derived_angles(kin, filt)
     ck = com_kinetics(filt, fs, cfg["subject"]["body_mass_kg"], cfg["body"]["com_cutoff_hz"],
@@ -291,6 +361,7 @@ def analyze_serve(ctx: Context, view: str, kin: pd.DataFrame, filt: pd.DataFrame
                            start_frac=ecfg["start_frac"], end_frac=ecfg["end_frac"])
         for msg in ev.pop("_warnings"):
             ctx.warnings.append(f"{view} saque {s}: {msg}")
+    _zero_anatomical(k, ev, ctx.cfg["views"][view].get("anatomical") or {})
     events = pd.DataFrame([dict(vista=view, saque=s, evento=e, **v) for e, v in ev.items()])
     phases = phase_table(ev).assign(vista=view, saque=s)
     out = dict(events=events, phases=phases, kin=k, ev=ev)
@@ -299,17 +370,39 @@ def analyze_serve(ctx: Context, view: str, kin: pd.DataFrame, filt: pd.DataFrame
     seq_series = {lab: _series(k, col) for lab, col in (ecfg.get("sequence") or {}).items()}
     seq_series = {a: b for a, b in seq_series.items() if b is not None}
     if order and len(seq_series) == len(order):          # solo con la cadena completa
-        peaks = peak_times(seq_series, (ev["inicio"]["t"], ev["impacto"]["t"] + ecfg["sequence_margin_s"]),
-                           min_valid_frac=ecfg.get("sequence_min_valid_frac", 0.5))
-        sm = sequence_metrics(peaks, order)
+        ti = ev["impacto"]["t"]
+        win = (max(ev["inicio"]["t"], ti - ecfg.get("sequence_pre_impact_s", np.inf)),
+               ti + ecfg.get("sequence_post_impact_s", ecfg["sequence_margin_s"]))
+        peaks = peak_times(seq_series, win, use_abs=not ecfg.get("sequence_signed", False),
+                           min_valid_frac=ecfg.get("sequence_min_valid_frac", 0.5),
+                           local=ecfg.get("sequence_local_peaks", False),
+                           prominence_frac=ecfg.get("sequence_prominence_frac", 0.15))
+        # Un pico censurado (pegado a un hueco) no tiene tiempo medible: no entra en el orden, τ ni retrasos.
+        valid = {a: b for a, b in peaks.items() if not b.get("censurado")}
+        cens = {a: b for a, b in peaks.items() if b.get("censurado")}
+        sm = sequence_metrics(valid, order, tie_ms=ecfg.get("sequence_tie_ms", 1e-6))
+        if cens:
+            sm["nota"] = "; ".join(
+                [f"{a}: pico en un hueco ({1000 * (b['hueco'][0] - ti):.0f} a {1000 * (b['hueco'][1] - ti):.0f} ms), "
+                 "no medible" for a, b in cens.items()]
+                + [n for n in sm["nota"].split("; ") if n and not n.startswith("cadena incompleta")]
+                + (["cadena incompleta: " + ", ".join(miss)]
+                   if (miss := [l for l in order if l not in peaks]) else []))
+        ti0 = ev["impacto"]["t"]
         out["peaks"] = pd.DataFrame([dict(vista=view, saque=s, serie=a,
-                                          t_rel_impacto_ms=1000 * (b["t"] - ev["impacto"]["t"]),
-                                          amplitud=b["amp"], frac_valida=b["frac_valida"])
+                                          t_rel_impacto_ms=1000 * (b["t"] - ti0),
+                                          amplitud=b["amp"], frac_valida=b["frac_valida"],
+                                          metodo=b["metodo"], censurado=bool(b.get("censurado")),
+                                          hueco_ini_ms=1000 * (b["hueco"][0] - ti0) if "hueco" in b else np.nan,
+                                          hueco_fin_ms=1000 * (b["hueco"][1] - ti0) if "hueco" in b else np.nan)
                                      for a, b in peaks.items()])
         out["sequence"] = pd.DataFrame([dict(vista=view, saque=s,
                                              orden_esperado=" > ".join(order),
                                              orden_observado=sm["observed"],
                                              tau_kendall=sm["tau"], n_invertidos=sm["n_invertidos"],
+                                             desfase_total_ms=sm["desfase_total_ms"],
+                                             n_eslabones=len(sm["labels"]),
+                                             **_lag_columns(valid, ecfg.get("sequence_lag_of") or {}),
                                              lags_ms=";".join(f"{x:.0f}" for x in sm["lags_ms"]),
                                              nota=sm["nota"])])
 
@@ -319,7 +412,11 @@ def analyze_serve(ctx: Context, view: str, kin: pd.DataFrame, filt: pd.DataFrame
     if not jp.empty:
         out["picos_articulares"] = jp.assign(vista=view, saque=s)
     if vcfg.get("jacobian"):
-        jt, met = jacobian_from_kinematics(k, f, **vcfg["jacobian"])
+        jt, met = jacobian_from_kinematics(
+            k, f, **vcfg["jacobian"],
+            window=(ev["impacto"]["t"] - ecfg.get("jacobian_pre_impact_s", 0.3),
+                    ev["impacto"]["t"] + ecfg["sequence_margin_s"]),
+            min_length_frac=ecfg.get("jacobian_min_length_frac"))
         out["jacobian"] = jt
         out["jacobian_metrics"] = pd.DataFrame([dict(vista=view, saque=s, **met)])
     idcfg = ctx.cfg["inverse_dynamics"]
@@ -363,10 +460,12 @@ def analyze_serve(ctx: Context, view: str, kin: pd.DataFrame, filt: pd.DataFrame
         body["separacion_tobillos_inicio_m"] = stance(f, ev["inicio"]["t"])
         if np.isfinite(t_load):
             body["separacion_tobillos_carga_m"] = stance(f, t_load)
-    out["cuerpo"] = pd.DataFrame([dict(vista=view, saque=s, **body)])
     times = {e: ev[e]["t"] for e in bcfg["posture_events"] if e in ev}
-    cols = [c for c in k if c.startswith(("theta_interior_", "theta_incl_", "theta_sep_"))]
-    out["posturas"] = values_at_events(k, times, cols + ["y_com", "grf_z_bw"]).assign(vista=view, saque=s)
+    body.update(_knee_push(k, ev))
+    out["cuerpo"] = pd.DataFrame([dict(vista=view, saque=s, **body)])
+    cols = [c for c in k if c.startswith(("theta_interior_", "theta_anat_", "theta_incl_", "theta_sep_"))]
+    post = values_at_events(k, times, cols + ["y_com", "grf_z_bw"])
+    out["posturas"] = _posture_confidence(post, k, times).assign(vista=view, saque=s)
     # ROM inicio→impacto: tras el impacto la rotación del cuerpo vuelve ambiguos los ángulos 2D.
     out["rom"] = range_of_motion(k, ev["inicio"]["t"], ev["impacto"]["t"], cols).assign(vista=view, saque=s)
     if view == bcfg.get("lever_view"):
@@ -479,22 +578,31 @@ def stage_analysis(ctx: Context) -> dict:
     if not curves.empty:
         ctx.table(curves, "curvas_normalizadas")
     # θ/ω/α de cada articulación (más inclinación del tronco), normalizadas inicio -> impacto.
+    # Con ángulos anatómicos configurados se usan esos (0 = neutro, + flexión); si no, el interior.
+    anat = set((ctx.cfg["views"][fat_view].get("anatomical") or {}).get("angles", {}))
     jvars = {}
     for j in ctx.cfg["views"][fat_view].get("joints", {}):
+        fam = "anat" if j in anat else "interior"
         for kind in ("theta", "omega", "alpha"):
-            jvars[f"{kind}_{j}"] = {"column": f"{kind}_interior_{j}"}
-    jvars["theta_incl_tronco"] = {"column": "theta_incl_tronco"}
+            jvars[f"{kind}_{j}"] = {"column": f"{kind}_{fam}_{j}"}
+    jvars["theta_incl_tronco"] = {"column": "theta_anat_tronco" if "tronco" in anat else "theta_incl_tronco"}
+    for j in anat:     # 1 = todos los marcadores del ángulo con estampa (para marcar la confianza)
+        jvars[f"estampa_{j}"] = {"column": f"estampa_{j}"}
     jcurves = _normalized_curves(fat_results, jvars)
     if not jcurves.empty:
+        jcurves["convencion"] = "anatomica" if anat else "interior"
         th = jcurves["variable"].str.startswith("theta")
+        kin_vars = jcurves["variable"].str.startswith(("theta", "omega", "alpha"))
         jcurves.loc[th, "value"] = np.degrees(jcurves.loc[th, "value"])
         ctx.table(jcurves, "curvas_articulares")
         jb, jr = [], []
-        for var, g in jcurves.groupby("variable"):
+        for var, g in jcurves[kin_vars].groupby("variable"):
             band, att = intertrial_variability(g[["trial", "percent", "value"]])
             jb.append(band.assign(variable=var)), jr.append(att.assign(variable=var))
         ctx.table(pd.concat(jb), "variabilidad_banda")
         ctx.table(pd.concat(jr), "variabilidad_rmsd")
+
+    _kinovea_stage(ctx, serves)
 
     # Asociaciones entre indicadores por saque (Spearman; descriptivo con n = 5).
     wide = values.pivot_table(index="saque", columns="variable", values="valor")
@@ -509,6 +617,72 @@ def stage_analysis(ctx: Context) -> dict:
     if not corr.empty:
         ctx.table(corr, "correlaciones")
     return dict(values=values, trends=trends, index=index)
+
+
+def _kinovea_stage(ctx: Context, serves: pd.DataFrame) -> None:
+    """Criterio de éxito frente a Kinovea: tablas `validacion_kinovea` (detalle) y
+    `criterio_exito` (resumen por magnitud), y series alineadas en parquet."""
+    from .analysis.validation import kinovea_validation
+    kc = ctx.cfg.get("kinovea") or {}
+    if not kc.get("enabled"):
+        return
+    if not (ctx.paths.root / kc["dir"]).exists():
+        ctx.warnings.append(f"kinovea: no existe {kc['dir']}")
+        return
+    views, impacts = {}, {}
+    for v in {c["view"] for c in kc.get("clips", [])}:
+        if v not in ctx.cfg["views"]:
+            continue
+        jp = ctx.view_dir(v) / "saques_jacobiano.parquet"
+        views[v] = dict(kin=load_kin(ctx, v), filt=pd.read_parquet(ctx.view_dir(v) / "markers_filtered.parquet"),
+                        jac=pd.read_parquet(jp) if jp.exists() else None)
+        w = serves[serves["vista"] == v]
+        impacts[v] = dict(zip(w["saque"].astype(int), w["t_impacto"].astype(float)))
+    det, res, series = kinovea_validation(
+        kc, ctx.paths.root, views, impacts, (ctx.cfg.get("referencias") or {}).get("error_jacobiano_meta_pct"),
+        ctx.cfg["events"].get("jacobian_min_length_frac") or 0.5)
+    if det.empty:
+        return
+    ctx.table(det, "validacion_kinovea")
+    ctx.table(res, "criterio_exito")
+    for v, g in series.groupby("vista"):
+        g.to_parquet(ctx.view_dir(v) / "validacion_kinovea_series.parquet", index=False)
+    seqk = _kinovea_sequence(ctx, series)
+    if not seqk.empty:
+        ctx.table(seqk, "secuencia_kinovea")
+    for _, r in det[(det["ventana"] == "criterio") & ~det["alineacion_ok"]].drop_duplicates("clip").iterrows():
+        ctx.warnings.append(f"kinovea {r['clip']}: alineación débil (r = {r['r_alineacion']:.2f}); "
+                            "no cuenta para el criterio")
+
+
+def _kinovea_sequence(ctx: Context, series: pd.DataFrame) -> pd.DataFrame:
+    """Secuencia próximo-distal medida en Kinovea (saque digitalizado), con las mismas reglas que la
+    del pipeline: referencia externa para el orden y los retrasos."""
+    ecfg = ctx.cfg["events"]
+    spec = ecfg.get("sequence") or {}
+    if not spec or series.empty or "columna_pipeline" not in series:
+        return pd.DataFrame()
+    order, rows = list(spec), []
+    win = (-ecfg.get("sequence_pre_impact_s", 0.5), ecfg.get("sequence_post_impact_s", 0.0))
+    for (v, sv), g in series.groupby(["vista", "saque"]):
+        ser = {}
+        for lab, col in spec.items():
+            h = g[g["columna_pipeline"] == col].sort_values("t_rel_ms")
+            if len(h):
+                ser[lab] = (h["t_rel_ms"].to_numpy(float) / 1000, h["kinovea"].to_numpy(float))
+        if len(ser) < 2:
+            continue
+        pk = peak_times(ser, win, use_abs=not ecfg.get("sequence_signed", False),
+                        local=ecfg.get("sequence_local_peaks", False),
+                        prominence_frac=ecfg.get("sequence_prominence_frac", 0.15))
+        valid = {a: b for a, b in pk.items() if not b.get("censurado")}
+        sm = sequence_metrics(valid, order, tie_ms=ecfg.get("sequence_tie_ms", 1e-6))
+        rows.append(dict(vista=v, saque=int(sv), fuente="kinovea",
+                         **{f"t_{lab}_ms": 1000 * valid[lab]["t"] if lab in valid else np.nan for lab in order},
+                         orden_observado=sm["observed"], tau_kendall=sm["tau"], n_eslabones=len(sm["labels"]),
+                         desfase_total_ms=sm["desfase_total_ms"],
+                         **_lag_columns(valid, ecfg.get("sequence_lag_of") or {}), nota=sm["nota"]))
+    return pd.DataFrame(rows)
 
 
 # ---------------------------------------------------------------- ejecución

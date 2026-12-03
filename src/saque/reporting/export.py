@@ -16,13 +16,25 @@ import pandas as pd
 
 # Variables clave por saque: (nombre, unidad, descripción).
 METRICS = {
-    "flexion_max_rodilla_deg": ("°", "Flexión máxima de rodilla (posición de trofeo)"),
-    "flexion_codo_impacto_deg": ("°", "Flexión de codo en el impacto"),
-    "flexion_rodilla_impacto_deg": ("°", "Flexión de rodilla en el impacto"),
+    "flexion_max_rodilla_deg": ("°", "Flexión máxima de rodilla (posición de trofeo); 0 = extendida"),
+    "flexion_codo_impacto_deg": ("°", "Flexión de codo en el impacto; 0 = extendido (solo con estampa)"),
+    "extension_cadera_impacto_deg": ("°", "Extensión de cadera en el impacto (muslo detrás del tronco); "
+                                          "confianza baja: sin estampa en el aire"),
+    "inclinacion_tronco_impacto_deg": ("°", "Inclinación del tronco en el impacto respecto a la vertical; "
+                                            "+ hacia adelante, − hacia atrás"),
+    "extension_rodilla_empuje_deg": ("°", "Extensión de rodilla en el empuje: flexión en el trofeo − "
+                                          "flexión al perder la estampa (≈ 100 ms antes del impacto)"),
     "rapidez_pico_muneca_m_s": ("m/s", "Rapidez pico de la muñeca de golpeo"),
-    "omega_pico_codo_rad_s": ("rad/s", "Pico de velocidad angular del codo"),
+    "omega_ext_rodilla_rad_s": ("rad/s", "Pico de velocidad angular de extensión de rodilla (empuje)"),
+    "retraso_codo_piernas_ms": ("ms", "Pico del codo − pico de las piernas (rodilla y cadera); + = espera. "
+                                "Vacío si el pico del codo cae en un hueco de datos (no medible)"),
+    "altura_contacto_m": ("m", "Altura de la muñeca en el impacto"),
+    "desfase_rodilla_muneca_ms": ("ms", "Desfase entre el pico de extensión de rodilla y el de la muñeca"),
     "tau_proximo_distal": ("", "τ de Kendall del orden próximo-distal (1 = ideal)"),
-    "error_jacobiano_pct": ("%", "Error RMSE/pico de v = J(θ)·ω frente a la rapidez medida"),
+    "error_jacobiano_pct": ("%", "Error RMSE/pico de la rapidez |v| de la muñeca, J(θ)·ω frente a la "
+                                "medida (impacto − 300 ms a impacto + 50 ms, sin fotogramas con escorzo)"),
+    "error_jacobiano_vector_pct": ("%", "Error RMSE/pico del vector velocidad (magnitud y dirección), "
+                                       "misma ventana"),
     "elevacion_max_com_m": ("m", "Elevación máxima del centro de masa"),
     "grf_pico_bw": ("BW", "Fuerza vertical del suelo estimada (pico, en pesos corporales)"),
 }
@@ -47,9 +59,40 @@ def _clean(x):
     return x
 
 
-def _posture(post: pd.DataFrame, view: str, event: str, var: str) -> dict[int, float]:
-    d = post[(post["vista"] == view) & (post["evento"] == event) & (post["variable"] == var)]
+def _posture(post: pd.DataFrame, view: str, event: str, var: str, sign: float = 1.0,
+             only_high: bool = False) -> dict[int, float]:
+    """Ángulo anatómico (°) en un evento por saque. Si no hay theta_anat_*, usa 180° − interior."""
+    anat = f"theta_anat_{var}"
+    d = post[(post["vista"] == view) & (post["evento"] == event)]
+    if anat in set(d["variable"]):
+        d = d[d["variable"] == anat]
+        if only_high and "confianza" in d:
+            d = d[d["confianza"] == "alta"]
+        return {int(s): sign * v for s, v in zip(d["saque"], d["valor"])}
+    d = d[d["variable"] == f"theta_interior_{var}"]
     return {int(s): 180.0 - v for s, v in zip(d["saque"], d["valor"])}   # interior -> flexión
+
+
+def _criterio(paths, meta, resumen) -> dict:
+    """Criterio de éxito: concordancia con Kinovea por magnitud (°, rad/s, m/s); ver analysis/validation."""
+    out = dict(meta_pct=meta,
+               definicion="RMSE / pico de Kinovea en todo el clip validado; en variables del brazo se "
+                          "excluyen fotogramas con escorzo. Cumple si <= extremo superior de la meta.")
+    res, det = _read(paths.table("criterio_exito")), _read(paths.table("validacion_kinovea"))
+    if not res.empty:
+        out["por_magnitud"] = [{k: _clean(v) for k, v in r.items()} for r in res.to_dict("records")]
+        out["cumple"] = bool(res["cumple"].all())
+    if not det.empty:
+        d = det[det["ventana"] == "criterio"]
+        out["variables"] = [dict(vista=r["vista"], saque=_clean(r["saque"]), variable=r["variable"],
+                                 magnitud=r["magnitud"], error_pct=_clean(r["pct_pico"]), r=_clean(r["r"]),
+                                 cuenta=bool(r["cuenta_para_criterio"]),
+                                 cumple=None if not r["cuenta_para_criterio"] else bool(r["cumple"]),
+                                 nota=r["nota"] if isinstance(r["nota"], str) else "")
+                            for _, r in d.iterrows()]
+    jac = resumen.get("error_jacobiano_pct", {}).get("media")
+    out["error_jacobiano_interno_pct"] = jac
+    return out
 
 
 def per_serve_metrics(paths, view: str) -> pd.DataFrame:
@@ -60,17 +103,26 @@ def per_serve_metrics(paths, view: str) -> pd.DataFrame:
     ids = sorted(int(s) for s in serves.loc[serves["vista"] == view, "saque"]) if not serves.empty else []
     cols: dict[str, dict[int, float]] = {}
     if not post.empty:
-        cols["flexion_max_rodilla_deg"] = _posture(post, view, "max_flex_rodilla", "theta_interior_rodilla")
-        cols["flexion_codo_impacto_deg"] = _posture(post, view, "impacto", "theta_interior_codo")
-        cols["flexion_rodilla_impacto_deg"] = _posture(post, view, "impacto", "theta_interior_rodilla")
+        cols["flexion_max_rodilla_deg"] = _posture(post, view, "max_flex_rodilla", "rodilla", only_high=True)
+        cols["flexion_codo_impacto_deg"] = _posture(post, view, "impacto", "codo", only_high=True)
+        if "theta_anat_cadera" in set(post["variable"]):
+            cols["extension_cadera_impacto_deg"] = _posture(post, view, "impacto", "cadera", sign=-1.0)
+        if "theta_anat_tronco" in set(post["variable"]):
+            cols["inclinacion_tronco_impacto_deg"] = _posture(post, view, "impacto", "tronco")
     if not fat.empty:
         d = fat[fat["variable"] == "rapidez_pico_muneca"]
         cols["rapidez_pico_muneca_m_s"] = dict(zip(d["saque"].astype(int), d["valor"]))
-    if not jp.empty:
-        d = jp[(jp["vista"] == view) & (jp["articulacion"] == "codo") & (jp["magnitud"] == "omega")]
-        cols["omega_pico_codo_rad_s"] = dict(zip(d["saque"].astype(int), d["pico_abs"]))
-    for df, src, dst, k in ((seq, "tau_kendall", "tau_proximo_distal", 1.0),
+    pk = _read(paths.table("peaks"))
+    if not pk.empty:
+        d = pk[(pk["vista"] == view) & (pk["serie"] == "rodilla")]
+        cols["omega_ext_rodilla_rad_s"] = dict(zip(d["saque"].astype(int), d["amplitud"]))
+    for df, src, dst, k in ((seq, "desfase_total_ms", "desfase_rodilla_muneca_ms", 1.0),
+                            (seq, "retraso_codo_ms", "retraso_codo_piernas_ms", 1.0),
+                            (body, "altura_contacto_m", "altura_contacto_m", 1.0),
+                            (body, "extension_rodilla_empuje_deg", "extension_rodilla_empuje_deg", 1.0),
+                            (seq, "tau_kendall", "tau_proximo_distal", 1.0),
                             (jac, "rmse_rel_pico", "error_jacobiano_pct", 100.0),
+                            (jac, "rmse_vec_rel_pico", "error_jacobiano_vector_pct", 100.0),
                             (body, "elevacion_max_com_m", "elevacion_max_com_m", 1.0),
                             (body, "grf_pico_bw", "grf_pico_bw", 1.0)):
         if not df.empty and src in df:
@@ -137,9 +189,7 @@ def write_results_json(ctx, figures: list[Path]) -> Path:
         resumen=resumen,
         saques=saques,
         literatura=dict(fuente=refs.get("fuente"), comparaciones=literatura),
-        criterio_exito=dict(error_jacobiano_meta_pct=meta,
-                            error_jacobiano_pct=resumen["error_jacobiano_pct"]["media"],
-                            cumple=(resumen["error_jacobiano_pct"]["media"] < meta[0]) if meta else None),
+        criterio_exito=_criterio(paths, meta, resumen),
         advertencias=warn["advertencia"].dropna().tolist() if not warn.empty else [],
         tablas=by_group(paths.tables.rglob("*.csv")),
         figuras=by_group(figures),

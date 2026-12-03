@@ -60,6 +60,20 @@ views:
       cadera: [hombro_der, cadera_der, rodilla_der]
       rodilla: [cadera_der, rodilla_der, tobillo_der]
       tobillo: [rodilla_der, tobillo_der, punta_der]
+    # Ángulos anatómicos (theta_anat_*): 0 = posición neutra, signo referido a la persona.
+    # "Adelante" = hacia donde apunta el pie (tobillo -> punta). Con signo solo en el plano
+    # sagital (rodilla, cadera, tobillo, tronco); codo y hombro sin signo: en 2D el plano del brazo
+    # gira con la rotación del húmero. zero_at: el cero es la postura de ese evento en cada saque
+    # (las estampas del tobillo y la punta no marcan el eje anatómico del pie).
+    anatomical:
+      forward: [tobillo_der, punta_der]
+      angles:
+        rodilla: {type: flexion, sign: -1}           # + flexión, 0 = extendida
+        cadera: {type: flexion, sign: 1}             # + flexión, − extensión (muslo detrás del tronco)
+        tobillo: {type: dorsiflexion, zero_at: inicio}   # + dorsiflexión, − flexión plantar
+        codo: {type: flexion_abs}                    # 0 = extendido
+        hombro: {type: elevation}                    # brazo respecto al tronco
+        tronco: {type: inclination, segment: tronco} # respecto a la vertical, + hacia adelante
     linear: [hombro_der, codo_der, muneca_der, cadera_der, rodilla_der, tobillo_der]
     jacobian: {upper: brazo, fore: antebrazo, shoulder: hombro_der, elbow: codo_der,
                wrist: muneca_der}
@@ -81,7 +95,8 @@ views:
       codo: [hombro_der, codo_der, muneca_der]
       rodilla_izq: [cadera_izq, rodilla_izq, tobillo_izq]
       rodilla: [cadera_der, rodilla_der, tobillo_der]          # lado de golpeo (eventos)
-    linear: [muneca_der, cadera_izq, cadera_der]
+      tobillo_izq: [rodilla_izq, tobillo_izq, punta_izq]       # validación frente a Kinovea
+    linear: [muneca_der, cadera_izq, cadera_der, rodilla_izq, tobillo_izq]
 
 serves:
   expected: 5
@@ -113,13 +128,120 @@ events:
   end_frac: 0.20
   sequence_margin_s: 0.05
   sequence_min_valid_frac: 0.5   # serie con <50 % de muestras válidas en la ventana -> sin pico (cadena incompleta)
-  # Cadena próximo-distal (vista posterior = plano sagital): series cuyo pico se ordena en el tiempo.
+  # Cadena próximo-distal (vista posterior): extensión de rodilla (ω interior, + = extensión) y
+  # rapidez lineal de cadera, codo y muñeca. Se usan rapideces lineales porque en 2D el ángulo del
+  # brazo queda mal definido cuando apunta a la cámara (escorzo); tronco y hombro no se pueden
+  # fechar de forma estable (±140 ms entre saques) y quedan fuera.
   sequence:
-    muslo: omega_seg_muslo
-    tronco: omega_seg_tronco
-    brazo: omega_seg_brazo
-    codo: omega_interior_codo
+    rodilla: omega_interior_rodilla
+    cadera: speed_cadera_der
+    codo: speed_codo_der
     muneca: speed_muneca_der
+  sequence_pre_impact_s: 0.5     # picos en [impacto-500 ms, impacto]: excluye el lanzamiento y el seguimiento
+  sequence_post_impact_s: 0.0
+  sequence_signed: true          # pico con signo (dirección del gesto), no |·|
+  sequence_local_peaks: true     # máximo local con prominencia, no el valor del borde de la ventana
+  sequence_prominence_frac: 0.15
+  sequence_lag_of: {codo: [rodilla, cadera]}   # retraso_codo_ms: codo − media(rodilla, cadera); + = espera a las piernas
+  sequence_tie_ms: 9.0           # ~1 fotograma a 120 Hz: picos más cercanos son simultáneos
+  jacobian_pre_impact_s: 0.3     # error de v = J(θ)ω en [impacto-300 ms, impacto+margen]
+  jacobian_min_length_frac: 0.5  # fuera del error: fotogramas con brazo/antebrazo proyectado < 50 % de su mediana (escorzo)
+
+# Criterio de éxito: error de las mediciones automáticas frente a Kinovea (digitalización manual del
+# equipo sobre el mismo video) en las tres magnitudes: ángulos (°), velocidades angulares (rad/s) y
+# velocidades lineales (m/s). Error = RMSE / pico de Kinovea en todo el clip; en las variables del
+# brazo (arm: true) se excluyen los fotogramas con escorzo. Meta: referencias.error_jacobiano_meta_pct.
+#   clips: exportaciones de Kinovea que comparten eje de tiempo; se alinean una vez con el video
+#          (correlación de `align`) buscando en todos los saques de la vista: el saque sale de ahí.
+#   kinovea: {file, col, abs?, scale?} | {file, angle_from: [[x,y] prox, [x,y] art, [x,y] dist]};
+#            derive: true -> velocidad angular (rad/s) derivando el ángulo de Kinovea con el mismo
+#            pasa-bajas (omega_cutoff_hz), porque sus columnas v_* traen saltos de ±360°/fotograma.
+#   pipeline: columna de la cinemática (theta_* se pasa a °), o jacobiano:speed_J; relative: centra.
+#   criterio: false -> se reporta pero no cuenta para el criterio.
+kinovea:
+  enabled: true
+  serve: 1                       # saque digitalizado en Kinovea (declarado por el equipo; cada clip puede sobrescribirlo)
+  dir: data/raw/kinovea
+  min_align_r: 0.9               # alineación más débil -> no cuenta para el criterio
+  # Todas las exportaciones de una vista vienen del mismo video y comparten origen de tiempo: se usa la
+  # mediana de los desfases de sus clips (el del brazo, alineado con la altura de la muñeca, quedaba
+  # ~45 ms antes que los demás).
+  shared_offset: true
+  omega_cutoff_hz: 10.0
+  impact_window_ms: [-300, 50]   # ventana informativa adicional
+  clips:
+    - name: posterior_angulos
+      view: posterior
+      files:
+        rod: {path: posterior/cinematica_angular_rodilla.csv, time: tiempo_s}
+        codo: {path: posterior/cinematica_angular_brazo.csv, time: tiempo_s}
+      align: {kinovea: {file: rod, col: Angulo_Rod, abs: true}, pipeline: theta_interior_rodilla}
+      compare:
+        - {name: rodilla, magnitud: angulo, kinovea: {file: rod, col: Angulo_Rod, abs: true}, pipeline: theta_interior_rodilla}
+        - {name: rodilla, magnitud: velocidad_angular, kinovea: {file: rod, col: Angulo_Rod, abs: true, derive: true}, pipeline: omega_interior_rodilla}
+        - {name: codo (archivo de ángulos), magnitud: angulo, criterio: false, arm: true,
+           kinovea: {file: codo, col: angulo_codo}, pipeline: theta_interior_codo,
+           nota: "no es consistente con las posiciones exportadas por Kinovea (~20° menos en el impacto)"}
+    - name: posterior_tobillo
+      view: posterior
+      files:
+        tob: {path: posterior/cinematica_angular_tobillo.csv, time: tiempo_s}
+      align: {kinovea: {file: tob, col: angulo_tob, abs: true}, pipeline: theta_interior_tobillo}
+      compare:
+        - {name: tobillo, magnitud: angulo, kinovea: {file: tob, col: angulo_tob, abs: true}, pipeline: theta_interior_tobillo}
+        - {name: tobillo, magnitud: velocidad_angular, kinovea: {file: tob, col: angulo_tob, abs: true, derive: true}, pipeline: omega_interior_tobillo}
+    - name: posterior_brazo
+      view: posterior
+      files:
+        pos: {path: posterior/cinematica_lineal_brazo_pos.csv, time: time_s}
+        va: {path: posterior/cinematica_lineal_brazo_v_a.csv, time: tiempo_ms, scale: 0.001}
+      align: {kinovea: {file: pos, col: y_mun_cm}, pipeline: y_muneca_der}
+      compare:
+        - {name: codo, magnitud: angulo, arm: true, pipeline: theta_interior_codo,
+           kinovea: {file: pos, angle_from: [[x_homb_cm, y_homb_cm], [x_codo_cm, y_codo_cm], [x_mun_cm, y_mun_cm]]},
+           nota: "ángulo calculado con las posiciones de hombro, codo y muñeca de Kinovea"}
+        - {name: codo, magnitud: velocidad_angular, arm: true, pipeline: omega_interior_codo,
+           kinovea: {file: pos, derive: true, angle_from: [[x_homb_cm, y_homb_cm], [x_codo_cm, y_codo_cm], [x_mun_cm, y_mun_cm]]}}
+        - {name: muñeca, magnitud: velocidad_lineal, arm: true, kinovea: {file: va, col: v_mun}, pipeline: speed_muneca_der}
+        - {name: codo, magnitud: velocidad_lineal, arm: true, kinovea: {file: va, col: v_codo}, pipeline: speed_codo_der}
+        - {name: hombro, magnitud: velocidad_lineal, arm: true, kinovea: {file: va, col: v_homb}, pipeline: speed_hombro_der}
+        - {name: muñeca (modelo J(θ)ω), magnitud: velocidad_lineal, arm: true, kinovea: {file: va, col: v_mun}, pipeline: "jacobiano:speed_J"}
+        - {name: altura de la muñeca, magnitud: posicion, arm: true, criterio: false, relative: true,
+           kinovea: {file: pos, col: y_mun_cm, scale: 0.01}, pipeline: y_muneca_der}
+    - name: posterior_piernas
+      view: posterior
+      files:
+        pd: {path: posterior/cinematica_posterior_PD.xlsx.csv, time: time_s}
+      align: {kinovea: {file: pd, col: y_rod_cm}, pipeline: y_rodilla_der}
+      compare:
+        - {name: cadera, magnitud: velocidad_lineal, kinovea: {file: pd, col: v_cad}, pipeline: speed_cadera_der}
+        - {name: rodilla, magnitud: velocidad_lineal, kinovea: {file: pd, col: v_rod}, pipeline: speed_rodilla_der}
+        - {name: tobillo, magnitud: velocidad_lineal, kinovea: {file: pd, col: v_tob}, pipeline: speed_tobillo_der}
+    - name: lateral_rodilla
+      view: lateral
+      files:
+        rod: {path: lateral/cinematica_angular_lateral_rodilla.csv, time: tiempo_s}
+      align: {kinovea: {file: rod, col: ABS_angulo_rod}, pipeline: theta_interior_rodilla_izq}
+      compare:
+        - {name: rodilla izq., magnitud: angulo, kinovea: {file: rod, col: ABS_angulo_rod}, pipeline: theta_interior_rodilla_izq}
+        - {name: rodilla izq., magnitud: velocidad_angular, kinovea: {file: rod, col: ABS_angulo_rod, derive: true}, pipeline: omega_interior_rodilla_izq}
+    - name: lateral_tobillo
+      view: lateral
+      files:
+        tob: {path: lateral/cinematica_angular_lateral_tobillo.csv, time: tiempo_s}
+      align: {kinovea: {file: tob, col: ABS_angulo_tob}, pipeline: theta_interior_tobillo_izq}
+      compare:
+        - {name: tobillo izq., magnitud: angulo, kinovea: {file: tob, col: ABS_angulo_tob}, pipeline: theta_interior_tobillo_izq}
+        - {name: tobillo izq., magnitud: velocidad_angular, kinovea: {file: tob, col: ABS_angulo_tob, derive: true}, pipeline: omega_interior_tobillo_izq}
+    - name: lateral_lineal
+      view: lateral
+      files:
+        lin: {path: lateral/cinematica_lineal_lateral.csv, time: tiempo_s}
+      align: {kinovea: {file: lin, col: y_rodilla}, pipeline: y_rodilla_izq}
+      compare:
+        - {name: cadera izq., magnitud: velocidad_lineal, kinovea: {file: lin, col: v_cadera}, pipeline: speed_cadera_izq}
+        - {name: rodilla izq., magnitud: velocidad_lineal, kinovea: {file: lin, col: v_rodilla}, pipeline: speed_rodilla_izq}
+        - {name: tobillo izq., magnitud: velocidad_lineal, kinovea: {file: lin, col: v_tobillo}, pipeline: speed_tobillo_izq}
 
 # Indicadores por saque que se siguen a lo largo de la serie (posible fatiga).
 fatigue:
@@ -130,10 +252,11 @@ fatigue:
   # Las duraciones de fase (carga, aceleración, seguimiento) se agregan automáticamente.
   variables:
     rapidez_pico_muneca: {column: speed_muneca_der, stat: max, unit: m/s, confidence: media}
-    omega_pico_codo: {column: omega_interior_codo, stat: absmax, unit: rad/s, confidence: baja}
+    # ω del codo/brazo excluida: en 2D sus picos (~50 rad/s) son artefactos de escorzo.
+    omega_ext_rodilla: {column: omega_interior_rodilla, stat: max, unit: rad/s, confidence: alta}
     omega_pico_tronco: {column: omega_seg_tronco, stat: absmax, unit: rad/s, confidence: baja}
     omega_pico_hombro: {column: omega_interior_hombro, stat: absmax, unit: rad/s, confidence: baja}
-    flexion_max_rodilla: {column: theta_interior_rodilla, stat: min, unit: rad, confidence: alta}
+    flexion_max_rodilla: {column: theta_anat_rodilla, stat: max, unit: rad, confidence: alta}   # anatómica: 0 = extendida
     elevacion_max_hombro: {column: theta_interior_hombro, stat: max, unit: rad, confidence: media}
     altura_max_muneca: {column: y_muneca_der, stat: max, unit: m, confidence: alta}
 
@@ -143,6 +266,7 @@ body:
   com_cutoff_hz: 6.0           # filtro adicional del CoM antes de derivar dos veces
   posture_events: [inicio, inicio_flexion_rodilla, max_flex_rodilla, impacto, fin]
   lever_view: posterior
+  example_serve: 3             # figura con fotogramas reales y ángulos (cinematica/ejemplo_saque.png); null = no
   lever_events: [max_flex_rodilla, impacto]
   lever_joints: [tobillo_der, rodilla_der, cadera_der, tobillo_izq, rodilla_izq, cadera_izq]
 
@@ -177,4 +301,4 @@ referencias:
   fuente: Jacquier-Bret y Gorce (2024)
   flexion_rodilla_trofeo_deg: [64.5, 9.7]
   flexion_codo_impacto_deg: [30.1, 15.9]
-  error_jacobiano_meta_pct: [10, 15]   # criterio de éxito del modelo v = J(θ)·ω
+  error_jacobiano_meta_pct: [10, 15]   # criterio de éxito del modelo v = J(θ)·ω: cumple si la media <= 15 %

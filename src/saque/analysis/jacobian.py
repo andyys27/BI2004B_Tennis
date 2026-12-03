@@ -50,8 +50,23 @@ def contributions(J: np.ndarray, w1, w2, v_hand: np.ndarray) -> pd.DataFrame:
 
 def jacobian_from_kinematics(kin: pd.DataFrame, filt: pd.DataFrame, upper="brazo", fore="antebrazo",
                              shoulder="hombro", elbow="codo", wrist="muneca",
-                             cv_warn: float = 0.05) -> tuple[pd.DataFrame, dict]:
-    """Calcula v_J, contribuciones y métricas de validación. `kin` y `filt` comparten la malla."""
+                             cv_warn: float = 0.05,
+                             window: tuple[float, float] | None = None,
+                             min_length_frac: float | None = None) -> tuple[pd.DataFrame, dict]:
+    """Calcula v_J, contribuciones y métricas de validación. `kin` y `filt` comparten la malla.
+
+    `window` (t0, t1): ventana crítica del gesto donde se evalúa el error principal
+    (`rmse_rel_pico`, `corr_speed`). Sobre todo el recorte el RMSE se diluye con la quietud previa
+    (v ≈ 0 en ambas señales); ese valor se conserva en `rmse_rel_pico_completo`.
+    `frac_valida_ventana` es la fracción de la ventana con ambas rapideces disponibles.
+    `min_length_frac`: fotogramas donde brazo o antebrazo proyectado mide menos de esa fracción de su
+    mediana (escorzo: el segmento apunta a la cámara) quedan fuera del error. Ahí el modelo planar
+    rígido no aplica: ω 2D se dispara y J(θ)ω la multiplica por la longitud completa.
+    `frac_escorzo_ventana` es la fracción de la ventana excluida por ese motivo.
+    `rmse_rel_pico` compara la RAPIDEZ |v| (magnitud). `rmse_vec_rel_pico` compara el vector v
+    completo (|v_J − v_directa|) y `err_direccion_mediana_deg` el ángulo entre ambos: el modelo de
+    longitudes fijas no reproduce el término radial L̇ del 2D y su dirección se desvía.
+    """
     l1 = segment_lengths(filt, shoulder, elbow)
     l2 = segment_lengths(filt, elbow, wrist)
     J = jacobian_2link(kin[f"theta_seg_{upper}"], kin[f"theta_seg_{fore}"], l1["L"], l2["L"])
@@ -63,11 +78,37 @@ def jacobian_from_kinematics(kin: pd.DataFrame, filt: pd.DataFrame, upper="brazo
     out = pd.concat([out, contributions(J, kin[f"omega_seg_{upper}"], kin[f"omega_seg_{fore}"], vJ - vs)],
                     axis=1)
     pico = float(out["speed_directa"].max())
-    ok = np.isfinite(out[["speed_J", "speed_directa"]].to_numpy()).all(axis=1)
-    rmse = float(np.sqrt(np.mean((out.loc[ok, "speed_J"] - out.loc[ok, "speed_directa"]) ** 2)))
+    fin = np.isfinite(out[["speed_J", "speed_directa"]].to_numpy()).all(axis=1)
+    win = (np.ones(len(out), bool) if window is None else
+           ((out["time_s"] >= window[0]) & (out["time_s"] <= window[1])).to_numpy())
+    short = np.zeros(len(out), bool)
+    if min_length_frac:
+        for (p, d), L in (((shoulder, elbow), l1["L"]), ((elbow, wrist), l2["L"])):
+            lt = np.hypot(filt[f"x_{d}"] - filt[f"x_{p}"], filt[f"y_{d}"] - filt[f"y_{p}"]).to_numpy()
+            short |= lt < min_length_frac * L
+
+    def _err(m):
+        d = out.loc[m & fin]
+        if len(d) < 3:
+            return np.nan, np.nan
+        e = float(np.sqrt(np.mean((d["speed_J"] - d["speed_directa"]) ** 2)))
+        return e, float(np.corrcoef(d["speed_J"], d["speed_directa"])[0, 1])
+
+    rmse, corr = _err(win & ~short)
+    mv = win & ~short & fin & np.isfinite(vd).all(axis=1)
+    dv = vJ[mv] - vd[mv]
+    rmse_vec = float(np.sqrt(np.mean((dv ** 2).sum(axis=1)))) if mv.sum() >= 3 else np.nan
+    dang = np.angle(np.exp(1j * (np.arctan2(vJ[mv, 1], vJ[mv, 0]) - np.arctan2(vd[mv, 1], vd[mv, 0]))))
+    err_dir = float(np.degrees(np.median(np.abs(dang)))) if mv.sum() >= 3 else np.nan
+    rmse_all, corr_all = _err(np.ones(len(out), bool))
     met = dict(L_brazo=l1["L"], cv_brazo=l1["cv"], L_antebrazo=l2["L"], cv_antebrazo=l2["cv"],
-               rmse_speed=rmse, rmse_rel_pico=rmse / pico if pico else np.nan,
-               corr_speed=float(np.corrcoef(out.loc[ok, "speed_J"], out.loc[ok, "speed_directa"])[0, 1]),
+               rmse_speed=rmse, rmse_rel_pico=rmse / pico if pico else np.nan, corr_speed=corr,
+               frac_valida_ventana=float(fin[win].mean()) if win.any() else np.nan,
+               frac_escorzo_ventana=float(short[win].mean()) if win.any() else np.nan,
+               rmse_vec_rel_pico=rmse_vec / pico if pico else np.nan,
+               err_direccion_mediana_deg=err_dir,
+               rmse_rel_pico_completo=rmse_all / pico if pico else np.nan,
+               corr_speed_completo=corr_all,
                pico_speed_directa=pico, pico_speed_J=float(out["speed_J"].max()),
                longitud_rigida=bool(max(l1["cv"], l2["cv"]) <= cv_warn),
                nota=("" if max(l1["cv"], l2["cv"]) <= cv_warn else

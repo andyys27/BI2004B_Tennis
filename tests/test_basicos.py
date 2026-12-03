@@ -87,3 +87,112 @@ def test_inicio_es_fin_de_la_quietud_no_el_borde():
     assert ev["inicio"]["t"] == pytest.approx(t_cross, abs=2 / fs)
     assert 0.6 < ev["inicio"]["t"] < 1.0
     assert ev["inicio"]["metodo"].startswith("fin_quietud")
+
+
+def test_pico_local_ignora_borde_de_ventana():
+    t = np.linspace(0, 1, 101)
+    y = np.sin(np.pi * t / 0.5) * (t < 0.5) + 3 * np.clip(t - 0.8, 0, None) * 10   # sube al final
+    pk = events.peak_times({"a": (t, y)}, (0, 1), use_abs=False, local=True)
+    assert pk["a"]["t"] == pytest.approx(0.25, abs=0.01) and pk["a"]["metodo"] == "max_local"
+
+
+def test_empate_de_un_fotograma_no_penaliza_tau():
+    peaks = {"a": {"t": 0.100}, "b": {"t": 0.095}, "c": {"t": 0.200}}   # a y b a 5 ms
+    sm = events.sequence_metrics(peaks, ["a", "b", "c"], tie_ms=9)
+    assert sm["n_invertidos"] == 0 and sm["tau"] > 0.8
+    assert sm["desfase_total_ms"] == pytest.approx(100)
+
+
+def test_jacobiano_excluye_escorzo_del_error():
+    from saque.analysis.jacobian import jacobian_from_kinematics
+    from saque.processing import kinematics
+    fs, t = 100, np.arange(0, 1, 0.01)
+    th = 2 * np.pi * t
+    Lb = np.where((t > 0.4) & (t < 0.5), 0.1, 1.0)            # brazo en escorzo
+    df = pd.DataFrame({"time_s": t, "x_h": 0.0, "y_h": 0.0, "x_c": Lb * np.cos(th), "y_c": Lb * np.sin(th)})
+    df["x_m"], df["y_m"] = df["x_c"] + np.cos(th), df["y_c"] + np.sin(th)
+    kin = kinematics.compute_kinematics(df, fs, segments={"brazo": ["h", "c"], "antebrazo": ["c", "m"]},
+                                        linear=["h", "m"])
+    kw = dict(shoulder="h", elbow="c", wrist="m", window=(0, 1))
+    _, con = jacobian_from_kinematics(kin, df, min_length_frac=0.5, **kw)
+    _, sin = jacobian_from_kinematics(kin, df, **kw)
+    assert con["frac_escorzo_ventana"] == pytest.approx(0.09, abs=0.02)
+    assert con["rmse_rel_pico"] < sin["rmse_rel_pico"]
+
+
+def test_retraso_del_codo_respecto_a_las_piernas():
+    from saque.pipeline import _lag_columns
+    peaks = {"rodilla": {"t": 0.80}, "cadera": {"t": 0.81}, "codo": {"t": 0.85}}
+    assert _lag_columns(peaks, {"codo": ["rodilla", "cadera"]})["retraso_codo_ms"] == pytest.approx(45)
+    assert np.isnan(_lag_columns({"codo": {"t": 1}}, {"codo": ["rodilla"]})["retraso_codo_ms"])
+
+
+def test_alineacion_con_kinovea_recupera_el_desfase():
+    from saque.analysis.validation import align_offset
+    t = np.arange(0, 10, 1 / 120)
+    y = np.exp(-((t - 6.0) / 0.3) ** 2) + 0.3 * np.sin(t)
+    tk = np.arange(0, 2, 1 / 120)                    # clip de Kinovea que empieza en 0
+    yk = np.interp(tk + 5.2, t, y)
+    r, off = align_offset(t, y, tk, yk, (3, 9))
+    assert off == pytest.approx(5.2, abs=0.01) and r > 0.99
+
+
+def _pierna(face, knee_deg, hip_deg=0.0):
+    """Persona de perfil mirando a `face` (+1 = +x): hombro, cadera, rodilla, tobillo y punta."""
+    q, k = np.radians(hip_deg), np.radians(knee_deg)
+    hip = np.array([0.0, 1.0])
+    knee = hip + 0.45 * np.array([face * np.sin(q), -np.cos(q)])               # muslo adelante = flexión
+    ank = knee + 0.45 * np.array([face * np.sin(q - k), -np.cos(q - k)])       # pierna atrás = flexión
+    pts = dict(h=[0.0, 1.5], c=hip, r=knee, t=ank, p=ank + [face * 0.2, 0.0])
+    return pd.DataFrame({f"{a}_{m}": [v[i]] for m, v in pts.items() for i, a in enumerate("xy")})
+
+
+@pytest.mark.parametrize("face", [1, -1])
+def test_angulos_anatomicos_signo_referido_a_la_persona(face):
+    from saque.processing.kinematics import anatomical_angle, forward_sign
+    for knee, hip in ((60, 20), (-10, -25)):        # flexión y (hiper)extensión
+        df = _pierna(face, knee, hip)
+        f = forward_sign(df, "t", "p")
+        assert f == face
+        assert np.degrees(anatomical_angle(df, "flexion", ["c", "r", "t"], f, -1))[0] == pytest.approx(knee)
+        assert np.degrees(anatomical_angle(df, "flexion", ["h", "c", "r"], f, 1))[0] == pytest.approx(hip)
+    df = _pierna(face, 0)
+    assert np.degrees(anatomical_angle(df, "flexion_abs", ["c", "r", "t"], 1))[0] == pytest.approx(0, abs=1e-6)
+    assert np.degrees(anatomical_angle(df, "dorsiflexion", ["r", "t", "p"], 1))[0] == pytest.approx(0, abs=1e-6)
+    df["x_h"] = face * 0.5 * np.tan(np.radians(10))                       # tronco 10° hacia adelante
+    assert np.degrees(anatomical_angle(df, "inclination", ["c", "h"], face))[0] == pytest.approx(10)
+
+
+def test_empuje_de_rodilla_hasta_perder_la_estampa():
+    from saque.pipeline import _knee_push
+    t = np.arange(0, 0.5, 0.01)
+    flex = np.radians(np.clip(80 - 400 * (t - 0.1), 0, 80))       # 80° en t = 0.1, extendida en 0.3
+    est = np.where(t > 0.25, 0.0, 1.0)                            # sin estampa desde 0.26
+    k = pd.DataFrame(dict(time_s=t, theta_anat_rodilla=flex, estampa_rodilla=est))
+    ev = {"max_flex_rodilla": {"t": 0.1}, "impacto": {"t": 0.4}}
+    r = _knee_push(k, ev)
+    assert r["flexion_rodilla_fin_estampa_deg"] == pytest.approx(20, abs=0.5)
+    assert r["extension_rodilla_empuje_deg"] == pytest.approx(60, abs=0.5)
+    assert r["t_fin_estampa_rodilla_ms"] == pytest.approx(-150, abs=1)
+
+
+def test_pico_pegado_a_un_hueco_es_no_medible():
+    t = np.arange(0, 1, 0.01)
+    y = np.exp(-((t - 0.5) / 0.1) ** 2)
+    y[45:60] = np.nan                                  # el pico real (t = 0.5) cae en el hueco
+    pk = events.peak_times({"codo": (t, y)}, (0, 1), use_abs=False, local=True)["codo"]
+    assert pk["censurado"] and pk["metodo"] == "censurado_hueco"
+    assert pk["hueco"] == (pytest.approx(0.45), pytest.approx(0.59))
+    z = np.exp(-((t - 0.3) / 0.05) ** 2)
+    z[60:70] = np.nan                                  # hueco lejos del pico: no censura
+    assert not events.peak_times({"a": (t, z)}, (0, 1), use_abs=False, local=True)["a"]["censurado"]
+
+
+def test_desfase_comun_impuesto_al_clip():
+    from saque.analysis.validation import r_at_offset
+    t = np.arange(0, 10, 1 / 120)
+    y = np.sin(2 * np.pi * 0.4 * t) + np.exp(-((t - 6.0) / 0.2) ** 2)
+    tk = np.arange(0, 2, 1 / 120)
+    yk = np.interp(tk + 5.2, t, y)
+    assert r_at_offset(t, y, tk, yk, 5.2) == pytest.approx(1.0, abs=1e-6)
+    assert r_at_offset(t, y, tk, yk, 5.25) < 0.999
