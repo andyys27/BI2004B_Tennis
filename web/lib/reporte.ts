@@ -3,7 +3,7 @@
 import { fmt } from "@/lib/format";
 
 type Stat = { media: number | null; de: number | null; n: number };
-type Saque = {
+export type Saque = {
   saque: number;
   fases_ms: Record<string, number | null>;
   metricas: Record<string, number | null>;
@@ -127,17 +127,8 @@ function brazoImpacto(r: ResReporte): Seccion | null {
 function cadena(r: ResReporte, claves: string[]): Seccion | null {
   // Lo robusto con una cámara: ¿la muñeca llega al máximo después de las piernas?
   // La cadera de MediaPipe adelanta su pico, así que no se exige el orden completo.
-  let evaluados = 0, enOrden = 0;
-  for (const s of r.saques) {
-    const pk = s.secuencia.picos_ms ?? {};
-    const rod = pk.rodilla, mun = pk.muneca;
-    if (rod === null || rod === undefined || mun === null || mun === undefined) continue;
-    evaluados++;
-    const brazo = [pk.codo, mun].filter((x): x is number => x !== null && x !== undefined);
-    const okPiernasAntes = brazo.every((b) => b >= rod - EMPATE_MS);
-    const okMunecaUltima = Object.values(pk).every((x) => x === null || x === undefined || x <= mun + EMPATE_MS);
-    if (okPiernasAntes && okMunecaUltima) enOrden++;
-  }
+  const ev = r.saques.map(ordenCorrecto).filter((x) => x !== null);
+  const evaluados = ev.length, enOrden = ev.filter(Boolean).length;
   if (!evaluados) return null;
   const p: string[] = [];
   p.push("Un buen saque funciona como un látigo: el movimiento empieza en las piernas, sube por la cadera y " +
@@ -201,4 +192,88 @@ export function generarReporte(r: ResReporte): Seccion[] {
 
 export function reporteComoTexto(secs: Seccion[]): string {
   return secs.map((s) => `${s.titulo.toUpperCase()}\n${s.parrafos.join("\n")}`).join("\n\n");
+}
+
+// ---------------------------------------------------------------- para el entrenador
+
+export const EMPATE = EMPATE_MS;
+
+/** ¿Las piernas llegan a su pico antes que el brazo y la muñeca al final? null = no evaluable. */
+export function ordenCorrecto(s: Saque): boolean | null {
+  const pk = s.secuencia.picos_ms ?? {};
+  const rod = pk.rodilla, mun = pk.muneca;
+  if (rod === null || rod === undefined || mun === null || mun === undefined) return null;
+  const brazo = [pk.codo, mun].filter((x): x is number => x !== null && x !== undefined);
+  return brazo.every((b) => b >= rod - EMPATE_MS) &&
+    Object.values(pk).every((x) => x === null || x === undefined || x <= mun + EMPATE_MS);
+}
+
+/** Saque de referencia: el más rápido de muñeca entre los que tienen la cadena en orden. */
+export function mejorSaque(r: ResReporte): number | null {
+  const v = (s: Saque) => s.metricas.rapidez_pico_muneca_m_s ?? -1;
+  const ok = r.saques.filter((s) => ordenCorrecto(s) === true);
+  const pool = ok.length ? ok : r.saques;
+  if (!pool.length) return null;
+  return pool.reduce((a, b) => (v(b) > v(a) ? b : a)).saque;
+}
+
+export type Punto = { titulo: string; detalle: string; ejercicios?: string[] };
+
+/** Puntos fuertes y aspectos a trabajar, con ejercicios sugeridos (sugerencias generales). */
+export function diagnostico(r: ResReporte): { fuertes: Punto[]; trabajar: Punto[] } {
+  const fuertes: Punto[] = [], trabajar: Punto[] = [];
+  const rod = comparacion(r, "flexion_max_rodilla_deg");
+  if (rod) {
+    if (rod.diferencia_en_de! >= -1) {
+      fuertes.push({ titulo: "Carga de piernas", detalle: `Flexiona la rodilla ${fmt(rod.usuario, 0)}° en el trofeo, ` +
+        `${rod.diferencia_en_de! > 1 ? "más que" : "en el rango de"} la referencia (${fmt(rod.referencia, 0)}° ± ${fmt(rod.de_referencia, 0)}°).` });
+    } else {
+      trabajar.push({ titulo: "Flexionar más las piernas en el trofeo",
+        detalle: `Flexiona ${fmt(rod.usuario, 0)}°, menos que la referencia (${fmt(rod.referencia, 0)}° ± ${fmt(rod.de_referencia, 0)}°).`,
+        ejercicios: ["Saques con pausa de 2 s en posición de trofeo, rodillas bien flexionadas.",
+          "Saltos con contramovimiento: 3 × 6, cayendo y empujando rápido.",
+          "Sombra del saque frente a espejo marcando la flexión."] });
+    }
+  }
+  const dRod = de(r, "flexion_max_rodilla_deg");
+  if (dRod !== null && dRod > 6) {
+    trabajar.push({ titulo: "Repetir la misma carga de piernas",
+      detalle: `La flexión de rodilla cambia ±${fmt(dRod, 0)}° entre saques.`,
+      ejercicios: ["Rutina previa fija (mismo número de botes y respiración).", "Series de 10 saques buscando la misma altura de trofeo."] });
+  }
+  const evals = r.saques.map(ordenCorrecto).filter((x) => x !== null);
+  const ok = evals.filter(Boolean).length;
+  if (evals.length) {
+    if (ok === evals.length) {
+      fuertes.push({ titulo: "Cadena de movimiento en orden", detalle: `Piernas → brazo → muñeca en ${ok} de ${evals.length} saques.` });
+    } else {
+      trabajar.push({ titulo: "Arrancar el golpe desde las piernas",
+        detalle: `La cadena va en orden solo en ${ok} de ${evals.length} saques: el brazo se adelanta.`,
+        ejercicios: ["Lanzamientos de balón medicinal por encima de la cabeza empezando con el empuje de piernas.",
+          "Saques a media velocidad contando «piernas – cadera – brazo».",
+          "Saques desde rodillas (aislar el brazo) alternados con saques completos para sentir la diferencia."] });
+    }
+  }
+  const codo = media(r, "flexion_codo_impacto_deg");
+  if (codo !== null) {
+    if (codo <= 25) fuertes.push({ titulo: "Brazo extendido en el impacto", detalle: `Codo a ${fmt(codo, 0)}° al golpear (dato orientativo).` });
+    else trabajar.push({ titulo: "Golpear más arriba, con el brazo extendido",
+      detalle: `El codo llega doblado ${fmt(codo, 0)}° al impacto (dato orientativo).`,
+      ejercicios: ["Golpear a un objetivo alto (pelota colgada o marca en la pared).",
+        "Revisar el lanzamiento de pelota: más alto y ligeramente adelante."] });
+  }
+  const tr = media(r, "inclinacion_tronco_impacto_deg");
+  if (tr !== null && tr < -15) {
+    trabajar.push({ titulo: "Llevar el cuerpo hacia la cancha",
+      detalle: `En el impacto el tronco sigue ${fmt(-tr, 0)}° hacia atrás (dato orientativo).`,
+      ejercicios: ["Lanzar la pelota un poco más adentro de la cancha.", "Terminar el saque cayendo dentro de la cancha, sobre el pie delantero."] });
+  }
+  const mv = media(r, "rapidez_pico_muneca_m_s"), dv = de(r, "rapidez_pico_muneca_m_s");
+  if (mv && dv !== null && r.n_saques >= 3) {
+    if (dv / mv > 0.15) trabajar.push({ titulo: "Velocidad más constante",
+      detalle: `La velocidad de la muñeca varía ±${fmt((100 * dv) / mv, 0)} % entre saques.`,
+      ejercicios: ["Series de saques al mismo objetivo con la misma intención de velocidad (p. ej. 80 %)."] });
+    else fuertes.push({ titulo: "Velocidad constante", detalle: `La muñeca varía solo ±${fmt((100 * dv) / mv, 0)} % entre saques.` });
+  }
+  return { fuertes, trabajar };
 }

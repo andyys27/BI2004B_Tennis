@@ -229,10 +229,11 @@ export default function Analiza() {
                 </table>
               </div>
             </section>
-            <section className="sec">
-              <h2>Tu reporte</h2>
-              <p className="bajada">Lo que dicen tus resultados, explicado sin tecnicismos.</p>
-              <ReporteTexto res={res} />
+            <section className="sec sec-reporte">
+              <h2 className="no-print">Tu reporte</h2>
+              <p className="bajada no-print">Lo que dicen tus resultados, explicado sin tecnicismos, para ti y tu entrenador.</p>
+              <ReporteTexto res={res} id={id!} jugador={id ? pendiente(id) : null}
+                videoUrl={res.video_control ? `${WORKER}/trabajos/${id}/video` : undefined} />
             </section>
             <section className="sec">
               <h2>Gráficas</h2>

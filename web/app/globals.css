@@ -190,3 +190,41 @@ button.link { background: none; border: 0; padding: 0; color: var(--no); font: i
 .graf figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; font-size: 15px; }
 .graf svg { display: block; }
 .graf .nota { margin: 6px 0 4px; }
+
+/* ---------------------------------------------------------------- reporte para el entrenador */
+.reporte h3 { margin: 0 0 6px; font-size: 17px; }
+.reporte p { margin: 0 0 8px; }
+.rep-cab { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; border-bottom: 2px solid var(--azul); padding-bottom: 12px; }
+.rep-mejor { text-align: right; align-self: center; }
+.rep-bloque { margin-top: 22px; break-inside: avoid; }
+.rep-caja { border-radius: 8px; padding: 14px 16px; }
+.rep-caja.ok { background: var(--ok-claro); }
+.rep-caja.av { background: var(--aviso-claro); }
+.rep-caja ul, .rep-caja ol { margin: 0; padding-left: 20px; }
+.rep-caja li { margin-bottom: 6px; }
+.rep-caja .ejer { font-size: 14px; color: var(--ink-2); margin-top: 4px; list-style: "→ "; }
+.fig { margin: 10px 0 0; }
+.fig svg { width: 100%; height: auto; display: block; }
+.fig figcaption { font-size: 13px; color: var(--ink-3); margin-top: 4px; }
+.fig .ley { white-space: nowrap; margin-left: 8px; }
+.fig .ley i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.rep-minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.fig.mini .mini-t { font-weight: 600; font-size: 14px; }
+.rep-fotos { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.fig.foto img { width: 100%; max-height: 380px; object-fit: contain; background: #000; border-radius: 6px; display: block; }
+.foto-carga { height: 220px; display: grid; place-items: center; background: #f1f4f9; border-radius: 6px; color: var(--ink-3); font-size: 13px; }
+.rep-notas { width: 100%; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+.rep-notas-print { white-space: pre-wrap; border: 1px solid var(--line); border-radius: 6px; padding: 10px; min-height: 90px; }
+.solo-print { display: none; }
+
+@media print {
+  @page { margin: 14mm; }
+  body { background: #fff !important; }
+  nav, header.hero, footer, .no-print { display: none !important; }
+  main > :not(.sec-reporte) { display: none !important; }
+  .sec-reporte { padding: 0 !important; margin: 0 !important; }
+  .reporte-print { border: 0 !important; box-shadow: none !important; padding: 0 !important; }
+  .solo-print { display: block !important; }
+  .wrap { max-width: none !important; padding: 0 !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
