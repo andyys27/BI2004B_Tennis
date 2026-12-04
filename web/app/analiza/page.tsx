@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { NOMBRES, decimales, fmt } from "@/lib/format";
 import { guardar, jugadores, pendiente } from "@/lib/historial";
 import GraficasAnalisis, { type Curvas } from "@/components/GraficasAnalisis";
+import ReporteTexto from "@/components/ReporteTexto";
 
 const WORKER = (process.env.NEXT_PUBLIC_WORKER_URL ?? "").replace(/\/$/, "");
 const UNIDAD: Record<string, string> = {
@@ -21,7 +22,7 @@ type SaqueWeb = { saque: number; t_impacto_s: number; fases_ms: Record<string, n
   metricas: Record<string, number | null>;
   secuencia: { orden_observado: string; picos_ms?: Record<string, number | null>; no_medibles: string[] };
   curvas?: Curvas };
-type ResWeb = { n_saques: number; resumen: Record<string, Stat>; saques: SaqueWeb[];
+type ResWeb = { n_saques: number; sujeto?: { estatura_m?: number; masa_kg?: number; mano?: string }; resumen: Record<string, Stat>; saques: SaqueWeb[];
   literatura: { fuente: string; comparaciones: { metrica: string; usuario: number | null; referencia: number;
     de_referencia: number; diferencia_en_de: number | null }[] };
   avisos: string[]; limitaciones: string[]; calidad: Record<string, number | null>; video_control?: string };
@@ -227,6 +228,11 @@ export default function Analiza() {
                   </tbody>
                 </table>
               </div>
+            </section>
+            <section className="sec">
+              <h2>Tu reporte</h2>
+              <p className="bajada">Lo que dicen tus resultados, explicado sin tecnicismos.</p>
+              <ReporteTexto res={res} />
             </section>
             <section className="sec">
               <h2>Gráficas</h2>
